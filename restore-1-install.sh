@@ -52,7 +52,29 @@ fi
 # unmet dependencies that look identical to a genuinely broken repo. Wait for
 # cloud-init to fully finish first, same fix already applied to the template
 # build script (setup-x86-template.sh) for the identical race.
-cloud-init status --wait || true
+#
+# The wait must be bounded, though. cloud-final is ordered after multi-user.target,
+# and on the golden image's first boot multi-user never completes: cloud-init renders
+# "127.0.1.1 <host>" into /etc/hosts, pmxcfs refuses a loopback node address, and
+# pve-firewall-commit / pve-sdn-commit wait on pve-cluster forever. Step 0 is what
+# fixes /etc/hosts, so an unbounded "cloud-init status --wait" deadlocks here.
+# Golden run #8 (2026-11-28) hung 3.5 h on exactly that. Stop waiting once
+# cloud-config is done and cloud-final is only queued behind that boot ordering
+# (the golden seed installs no packages, so there is no apt race to protect).
+if command -v cloud-init &>/dev/null; then
+    for _ in $(seq 1 120); do
+        cloud-init status 2>/dev/null | grep -q '^status: running' || break
+        if systemctl is-failed -q pve-cluster 2>/dev/null \
+           && systemctl is-active -q cloud-config 2>/dev/null \
+           && [ "$(systemctl show -p ActiveState --value cloud-final 2>/dev/null)" = inactive ]; then
+            echo "cloud-init: cloud-final is queued behind pve-cluster (down until Step 0 fixes /etc/hosts) — continuing"
+            break
+        fi
+        sleep 5
+    done
+    cloud-init status 2>/dev/null | grep -q '^status: running' \
+        && echo "WARNING: cloud-init still running — continuing anyway" || true
+fi
 
 # Stop all background apt services and timers to prevent lock conflicts
 systemctl stop apt-daily.timer apt-daily-upgrade.timer \
