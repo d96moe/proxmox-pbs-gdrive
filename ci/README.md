@@ -374,6 +374,8 @@ PBS comes from pipbs either way, because there is no official PBS arm64 build. O
 4. **Full DR** = `proxmox-ci-dr-arm64` with `TEMPLATE_ID=9004 PVE_ARM64_SOURCE=official`, and it must be SUCCESS. `restore-1` takes the golden path: PVE is preinstalled, so it configures the node only. Then restore-2/3, the pairing scenarios and Scenario B run.
 5. **Publish** (`ci/publish-golden-image.sh`, on the builder) writes `golden-<date>.img.xz`, `rootfs-`/`bootfs-<date>.tar.zst`, `golden.env` and `SHA256SUMS` to `gdrive:bu/golden-image/<date>_<commit>/`. It verifies the upload with `rclone check` before pruning to the newest 3. Jenkins hands the builder a temporary `rclone.conf` and deletes it in `post`.
 
+*Gotcha (loop partitions):* `losetup -P` can return before `/dev/loopNpX` exists, especially when the loop device was detached a moment earlier and is reused. Run #7 (2026-11-28) failed with "no partition with /boot/vmlinuz-*" even though the Debian image was fine: step 3 reused `loop0` 10 s after step 1 released it. Every image script (`build-golden-image.sh`, `build-pios-disk.sh`, `check-arm64-deps.sh`, `publish-golden-image.sh`) now calls `loop_parts <loop>` right after `losetup`. It runs `udevadm settle` and waits up to 30 s until every partition the kernel lists in `/sys/block` has its block node, and otherwise fails with an explicit error. The helper is inlined in each script, because `build-pios-disk.sh` also runs via `bash -s` and cannot source `lib/`.
+
 Not covered by QEMU: the Pi's own boot chain on real hardware (firmware, EEPROM, rpi kernel). That is the spring hardware test.
 
 ---

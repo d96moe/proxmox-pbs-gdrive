@@ -59,9 +59,30 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
 
+# `losetup -P` can return before the partition nodes exist in /dev, above all
+# when the loop device was detached a moment earlier and is reused (golden image
+# build #7, 2026-11-28: the kernel logged "loop0: p1 p15" in the same 0.3 s the
+# script gave up). Wait until udev is idle and every partition the kernel sees
+# has its block node; fail loudly instead of a misleading "no partition" later.
+loop_parts() {  # loop_parts <loopdev>
+    local dev="$1" name parts p ok
+    name="$(basename "${dev}")"
+    for _ in $(seq 1 30); do
+        udevadm settle --timeout=10 2>/dev/null || true
+        parts="$(cd "/sys/block/${name}" 2>/dev/null && ls -d "${name}"p* 2>/dev/null || true)"
+        ok=1
+        for p in ${parts}; do [ -b "/dev/${p}" ] || ok=0; done
+        [ -n "${parts}" ] && [ "${ok}" = 1 ] && return 0
+        sleep 1
+    done
+    echo "ERROR: partitions of ${dev} never appeared in /dev (kernel sees: ${parts:-none})" >&2
+    return 1
+}
+
 echo "=== L2 arm64 dependency check on $(basename "${IMG}") ==="
 mkdir -p "${WORK}/lower" "${WORK}/rw" "${R}"
 LOOP="$(losetup -fPr --show "${IMG}")"
+loop_parts "${LOOP}"
 mount -o ro "${LOOP}p2" "${WORK}/lower"
 mount -t tmpfs -o size=4G tmpfs "${WORK}/rw"
 mkdir -p "${WORK}/rw/upper" "${WORK}/rw/work"

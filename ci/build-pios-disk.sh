@@ -75,6 +75,26 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
 
+# `losetup -P` can return before the partition nodes exist in /dev, above all
+# when the loop device was detached a moment earlier and is reused (golden image
+# build #7, 2026-11-28: the kernel logged "loop0: p1 p15" in the same 0.3 s the
+# script gave up). Wait until udev is idle and every partition the kernel sees
+# has its block node; fail loudly instead of a misleading "no partition" later.
+loop_parts() {  # loop_parts <loopdev>
+    local dev="$1" name parts p ok
+    name="$(basename "${dev}")"
+    for _ in $(seq 1 30); do
+        udevadm settle --timeout=10 2>/dev/null || true
+        parts="$(cd "/sys/block/${name}" 2>/dev/null && ls -d "${name}"p* 2>/dev/null || true)"
+        ok=1
+        for p in ${parts}; do [ -b "/dev/${p}" ] || ok=0; done
+        [ -n "${parts}" ] && [ "${ok}" = 1 ] && return 0
+        sleep 1
+    done
+    echo "ERROR: partitions of ${dev} never appeared in /dev (kernel sees: ${parts:-none})" >&2
+    return 1
+}
+
 mnt() {  # mnt <dev> <dir> [opts]
     mkdir -p "$2"
     mount ${3:+-o "$3"} "$1" "$2"
@@ -127,6 +147,7 @@ else
 fi
 qemu-img convert -O raw "${DEB_QCOW}" "${WORK}/debian.raw"
 DLOOP=$(losetup -fPr --show "${WORK}/debian.raw"); LOOPS+=("${DLOOP}")
+loop_parts "${DLOOP}"
 DROOT=""
 for p in "${DLOOP}"p*; do
     mkdir -p "${WORK}/probe"
@@ -162,6 +183,7 @@ truncate -s "${DISK_SIZE_GB}G" "${DISK}"
 # with its own command line.
 echo ", +" | sfdisk -q -N 2 "${DISK}"
 PLOOP=$(losetup -fP --show "${DISK}"); LOOPS+=("${PLOOP}")
+loop_parts "${PLOOP}"
 e2fsck -fy "${PLOOP}p2" >/dev/null || [ $? -le 1 ]
 resize2fs "${PLOOP}p2" >/dev/null
 mnt "${PLOOP}p2" "${WORK}/root"
