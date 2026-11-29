@@ -23,7 +23,7 @@ pipeline {
 
     environment {
         VM_ID         = "9${String.format('%02d', (env.BUILD_NUMBER.toInteger() % 100) + 50)}"
-        VM_IP         = "192.168.0.251"
+        VM_IP         = "192.168.9.251"
         PVE_HOST      = "192.168.0.200"
         SSH_KEY       = "/var/lib/jenkins/.ssh/id_ed25519"
         SSH_OPTS      = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
@@ -63,7 +63,7 @@ pipeline {
                 """
                 sh """
                     ssh ${SSH_OPTS} root@${VM_IP} bash -s << 'ENDSSH'
-grep -E '^192\\.168\\.0\\.251.*restore-ci' /etc/hosts || echo '192.168.0.251 restore-ci.local restore-ci' >> /etc/hosts
+grep -E '^192\\.168\\.9\\.251.*restore-ci' /etc/hosts || echo '192.168.9.251 restore-ci.local restore-ci' >> /etc/hosts
 systemctl reset-failed pve-cluster 2>/dev/null || true
 systemctl restart pve-cluster
 echo "pve-cluster started, waiting 5s..."

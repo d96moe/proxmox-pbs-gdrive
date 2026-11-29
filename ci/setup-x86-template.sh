@@ -28,8 +28,8 @@ set -euo pipefail
 
 TEMPLATE_ID=9001
 TEMPLATE_NAME="restore-test-ci"
-VM_IP="192.168.0.251"
-GATEWAY="192.168.0.1"
+VM_IP="192.168.9.251"
+GATEWAY="192.168.9.1"
 STORAGE="local-lvm"
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
 
@@ -80,7 +80,7 @@ qm create ${TEMPLATE_ID} \
     --cpu host \
     --cores 2 \
     --memory 2048 \
-    --net0 virtio,bridge=vmbr0 \
+    --net0 virtio,bridge=vmbr1 \
     --ostype l26 \
     --scsihw virtio-scsi-pci \
     --serial0 socket \
@@ -155,7 +155,7 @@ cloud-init status --wait || true
 # Hostname — must resolve to itself for pve-cluster to start
 HOSTNAME="restore-ci"
 hostnamectl set-hostname "${HOSTNAME}"
-grep -qF "192.168.0.251 ${HOSTNAME}" /etc/hosts || echo "192.168.0.251 ${HOSTNAME}.local ${HOSTNAME}" >> /etc/hosts
+grep -qF "192.168.9.251 ${HOSTNAME}" /etc/hosts || echo "192.168.9.251 ${HOSTNAME}.local ${HOSTNAME}" >> /etc/hosts
 
 # Installing proxmox-ve below replaces /root/.ssh/authorized_keys with a
 # symlink into /etc/pve/priv/authorized_keys (PVE's cluster-wide key store).
@@ -168,7 +168,7 @@ grep -qF "192.168.0.251 ${HOSTNAME}" /etc/hosts || echo "192.168.0.251 ${HOSTNAM
 # connection made after the symlink exists can't authenticate at all.
 cp /root/.ssh/authorized_keys /root/.ssh/authorized_keys.bak
 
-# Every CI clone of this template uses the same fixed IP (192.168.0.251), so
+# Every CI clone of this template uses the same fixed IP (192.168.9.251, CI VLAN 9), so
 # there's no need for cloud-init to template per-instance network config —
 # and on this image it's unreliable anyway: installing proxmox-ve pulls in
 # ifupdown2, which claims eth0 and sets it "unmanaged" for systemd-networkd,
@@ -196,8 +196,8 @@ mkdir -p /etc/network/interfaces.d
 cat > /etc/network/interfaces.d/50-ci-static << 'EOF'
 auto vmbr0
 iface vmbr0 inet static
-    address 192.168.0.251/24
-    gateway 192.168.0.1
+    address 192.168.9.251/24
+    gateway 192.168.9.1
     bridge-ports eth0
     bridge-stp off
     bridge-fd 0
