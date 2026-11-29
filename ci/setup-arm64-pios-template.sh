@@ -38,7 +38,7 @@ qm create ${TEMPLATE_ID} \
     --cpu max \
     --cores 4 \
     --memory 4096 \
-    --net0 virtio,bridge=vmbr0 \
+    --net0 virtio,bridge=vmbr1 \
     --ostype l26 \
     --scsihw virtio-scsi-pci \
     --serial0 socket \

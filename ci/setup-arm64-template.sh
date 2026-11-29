@@ -23,8 +23,8 @@ set -euo pipefail
 
 TEMPLATE_ID=9002
 TEMPLATE_NAME="arm64-restore-ci"
-VM_IP="192.168.0.252"
-GATEWAY="192.168.0.1"
+VM_IP="192.168.9.252"
+GATEWAY="192.168.9.1"
 STORAGE="local-lvm"
 
 # Jenkins SSH pubkey — extracted from template 9001
@@ -86,7 +86,7 @@ qm create $TEMPLATE_ID \
     --cpu max \
     --cores 4 \
     --memory 4096 \
-    --net0 virtio,bridge=vmbr0 \
+    --net0 virtio,bridge=vmbr1 \
     --ostype l26 \
     --scsihw virtio-scsi-pci \
     --serial0 socket \

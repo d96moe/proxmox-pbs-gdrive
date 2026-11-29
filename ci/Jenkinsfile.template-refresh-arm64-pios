@@ -16,7 +16,7 @@
 //    done, network + DNS up, /boot/firmware mounted.
 // 4. Only if the smoke test passes: `qm template 9003`.
 //
-// Shares the ci-vm-arm64 lock (and IP 192.168.0.252) with the other arm64 jobs.
+// Shares the ci-vm-arm64 lock (and IP 192.168.9.252, CI VLAN 9) with the other arm64 jobs.
 // =============================================================================
 
 pipeline {
@@ -41,7 +41,7 @@ pipeline {
     environment {
         PVE_HOST     = "192.168.0.200"
         BUILDER      = "192.168.0.248"
-        VM_IP        = "192.168.0.252"
+        VM_IP        = "192.168.9.252"
         SMOKE_ID     = "9198"
         INCOMING     = "/var/lib/vz/images/pios-ci-incoming.qcow2"
         SSH_OPTS     = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
@@ -93,7 +93,7 @@ echo "Kernel:  $(uname -r) (expected $KV_EXPECTED)"
 grep -rqs archive.raspberrypi.com /etc/apt/sources.list /etc/apt/sources.list.d/ || fail "Pi apt source missing"
 findmnt /boot/firmware >/dev/null || fail "/boot/firmware not mounted"
 cloud-init status --wait >/dev/null || [ $? -eq 2 ] || fail "cloud-init failed: $(cloud-init status --long)"
-ip route show default | grep 'via 192.168.0.1' >/dev/null || fail "no default route"
+ip route show default | grep 'via 192.168.9.1' >/dev/null || fail "no default route"
 getent hosts deb.debian.org >/dev/null || fail "no DNS"
 apt-get -qq update || fail "apt update failed"
 echo "Network: $(ip -br addr | grep -v '^lo' | tr -s ' ')"
