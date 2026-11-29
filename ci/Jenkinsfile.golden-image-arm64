@@ -33,7 +33,7 @@ pipeline {
 
     environment {
         PVE_HOST     = "192.168.0.200"
-        BUILDER      = "192.168.0.248"
+        BUILDER      = "192.168.9.248"
         GOLDEN_TPL   = "9004"
         SRC          = "/srv/ci-build/golden-src"
         INCOMING     = "/var/lib/vz/images/golden-test-incoming.qcow2"

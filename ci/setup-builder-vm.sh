@@ -26,8 +26,8 @@ set -euo pipefail
 
 VM_ID="${VM_ID:-9020}"
 VM_NAME="ci-builder"
-VM_IP="${VM_IP:-192.168.0.248}"
-GATEWAY="${GATEWAY:-192.168.0.1}"
+VM_IP="${VM_IP:-192.168.9.248}"
+GATEWAY="${GATEWAY:-192.168.9.1}"
 NAMESERVER="${NAMESERVER:-8.8.8.8}"   # same as the other CI VMs
 STORAGE="local-lvm"
 BASE_IMAGE="/var/lib/vz/template/iso/debian-13-genericcloud-amd64.qcow2"
@@ -61,7 +61,7 @@ qm create "${VM_ID}" \
     --cores 8 \
     --memory 4096 \
     --balloon 1024 \
-    --net0 virtio,bridge=vmbr0 \
+    --net0 virtio,bridge=vmbr1 \
     --ostype l26 \
     --scsihw virtio-scsi-single \
     --serial0 socket \

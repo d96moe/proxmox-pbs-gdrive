@@ -32,7 +32,7 @@ pipeline {
     }
 
     environment {
-        BUILDER  = "192.168.0.248"
+        BUILDER  = "192.168.9.248"
         L2_DIR   = "/srv/ci-build/l2"
         SSH_OPTS = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
     }

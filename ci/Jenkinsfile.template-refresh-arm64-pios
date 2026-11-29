@@ -40,7 +40,7 @@ pipeline {
 
     environment {
         PVE_HOST     = "192.168.0.200"
-        BUILDER      = "192.168.0.248"
+        BUILDER      = "192.168.9.248"
         VM_IP        = "192.168.9.252"
         SMOKE_ID     = "9198"
         INCOMING     = "/var/lib/vz/images/pios-ci-incoming.qcow2"
