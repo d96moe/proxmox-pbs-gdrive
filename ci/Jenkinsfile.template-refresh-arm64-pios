@@ -23,6 +23,9 @@ pipeline {
     agent any
 
     options {
+        // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
+        // destroying it let the next job SSH into the OLD VM (proxmox-ci-dr #68, 2026-11-29).
+        lock('ci-vm-arm64')
         disableConcurrentBuilds()
         timestamps()
         // Disk build includes compiling ZFS via DKMS for each Pi kernel under
@@ -55,7 +58,6 @@ pipeline {
         }
 
         stage('Pi OS template (VM 9003)') {
-            options { lock('ci-vm-arm64') }
             stages {
                 stage('Import on PVE (qm only)') {
                     steps {

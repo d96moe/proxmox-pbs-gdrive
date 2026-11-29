@@ -16,6 +16,9 @@ pipeline {
     agent any
 
     options {
+        // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
+        // destroying it let the next job SSH into the OLD VM (proxmox-ci-dr #68, 2026-11-29).
+        lock('ci-vm-x86')
         disableConcurrentBuilds()
         timestamps()
         timeout(time: 30, unit: 'MINUTES')
@@ -32,7 +35,6 @@ pipeline {
 
     stages {
         stage('Refresh x86 template (VM 9001)') {
-            options { lock('ci-vm-x86') }
             steps {
                 echo "Deploying setup-x86-template.sh to PVE host and rebuilding template 9001..."
                 sh """
