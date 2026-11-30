@@ -55,7 +55,7 @@ Both pipelines follow the same pattern: Jenkins clones a fresh VM from a templat
 
 ```
 Physical x86_64 host (PVE)
-    ├── LXC 200              — Jenkins agent (runs pipelines)
+    ├── Jenkins host              — Jenkins agent (runs pipelines)
     ├── VM (clone of 9001)   — x86_64 PVE node under test, fresh each build
     │                              ├── PVE pre-installed in template
     │                              ├── PBS installed by restore-1-install.sh
@@ -92,7 +92,7 @@ The "Install tools" stage then reads `/root/.pbs-arm64-fallback` on the CI VM:
 
 | Node | Role | Access method |
 |---|---|---|
-| LXC 200 | Jenkins agent, pipeline executor | — |
+| Jenkins host | Jenkins agent, pipeline executor | — |
 | VM (clone of 9001) | x86_64 PVE node under test | SSH |
 | VM (clone of 9003) | arm64 PVE node under test (QEMU-emulated, Pi OS) | SSH |
 
@@ -174,7 +174,7 @@ Each Scenario A job ends with `restic unlock` followed by `forget --keep-last 1 
 ### Prerequisites
 
 **Infrastructure:**
-- Jenkins running (in this setup: LXC 200 on the x86_64 PVE node)
+- Jenkins running (for example in a container on the PVE host)
 - Jenkins Pipeline plugin installed
 - The x86_64 PVE host must have template VM 9001 — run `ci/setup-x86-template.sh` once to create it
 - The x86_64 PVE host must have template VM 9002 — run `ci/setup-arm64-template.sh` once to create it. No Pi 5 or separate arm64 hardware needed.
@@ -185,23 +185,25 @@ The Jenkinsfiles and setup scripts contain IPs specific to this setup. Change th
 
 | Variable | Where | Default (this repo) | What to set |
 |---|---|---|---|
-| `PVE_HOST` | All Jenkinsfiles (top) | `192.168.0.200` | Your PVE host IP |
-| `VM_IP` | x86 Jenkinsfiles (top) | `192.168.0.251` | Free IP for the x86 CI VM |
-| `VM_IP` | arm64 Jenkinsfiles (top) | `192.168.0.252` | Free IP for the arm64 CI VM |
-| `VM_IP` / `GATEWAY` | `ci/setup-x86-template.sh` | `192.168.0.251` / `.1` | Same IP + your gateway |
-| `VM_IP` / `GATEWAY` | `ci/setup-arm64-template.sh` | `192.168.0.252` / `.1` | Same IP + your gateway |
+| `PVE_HOST` | All Jenkinsfiles (top) | (your IP) | Your PVE host IP |
+| `VM_IP` | x86 Jenkinsfiles (top) | (your IP) | Free IP for the x86 CI VM |
+| `VM_IP` | arm64 Jenkinsfiles (top) | (your IP) | Free IP for the arm64 CI VM |
+| `VM_IP` / `GATEWAY` | `ci/setup-x86-template.sh` | (your IP) / (your gateway) | Same IP + your gateway |
+| `VM_IP` / `GATEWAY` | `ci/setup-arm64-template.sh` | (your IP) / (your gateway) | Same IP + your gateway |
 
 The test VMs are **created by Jenkins** from these templates at the start of each build and destroyed afterwards. No persistent test node to maintain.
+
+**Network.** Consider putting CI guests (test VMs, builder, Jenkins) on an isolated network, so a broken or hostile build cannot reach the rest of your LAN. Adapt the bridge and IPs in the setup scripts and Jenkinsfiles to your environment. Templates and the builder are created with `cpuunits 50`, so CI yields CPU to other guests under contention.
 
 **Jenkins credentials** (configure in Jenkins → Manage Credentials):
 - One SSH key pair is used for everything — SSHing into the PVE host to run `qm` commands, and SSHing into the cloned test VMs. `ci/setup-arm64-template.sh` injects the public key via cloud-init (the arm64 template never boots during its own build, so cloud-init gets a genuine first run on every clone). `ci/setup-x86-template.sh` instead bakes the key into a real `/root/.ssh/authorized_keys` file directly, after installing proxmox-ve — cloud-init's own key injection is unreliable there (installing proxmox-ve turns that path into a symlink into `/etc/pve`, which is never mounted on these single-node clones, so a cloud-init-injected key silently stops working; see the commit history around 2026-08-24 for the full chain of x86 template network/auth fixes if this needs revisiting).
 
-  **Step 1** — Generate the key inside LXC 200 (where Jenkins runs):
+  **Step 1** — Generate the key on the Jenkins host (where Jenkins runs):
   ```bash
   pct exec 200 -- sudo -u jenkins ssh-keygen -t ed25519 -f /var/lib/jenkins/.ssh/id_ed25519 -N ""
   ```
 
-  **Step 2** — Add the private key to Jenkins via the web UI: Manage Jenkins → Credentials → Add Credential → *SSH Username with private key* → paste the contents of `/var/lib/jenkins/.ssh/id_ed25519` from inside LXC 200.
+  **Step 2** — Add the private key to Jenkins via the web UI: Manage Jenkins → Credentials → Add Credential → *SSH Username with private key* → paste the contents of `/var/lib/jenkins/.ssh/id_ed25519` from on the Jenkins host.
 
   **Step 3** — Before running the template setup scripts on the PVE host, make the public key available there:
   ```bash
@@ -389,7 +391,7 @@ Not covered by QEMU: the Pi's own boot chain on real hardware (firmware, EEPROM,
 | rclone OAuth token (`rclone.conf`) | `/root/.config/rclone/rclone.conf` on the PVE host | Piped live over SSH from PVE host to CI VM during `Copy credentials` stage |
 | restic repository password | `/etc/resticprofile/restic-password` on the PVE host | Same — piped live over SSH |
 | PBS user password | `ci/config_ci.env` (placeholder value only) | Read from config file on the CI VM |
-| SSH private key | Inside LXC 200 at `/var/lib/jenkins/.ssh/id_ed25519` | Jenkins credential store — never in git |
+| SSH private key | Inside Jenkins host at `/var/lib/jenkins/.ssh/id_ed25519` | Jenkins credential store — never in git |
 
 `config.env` (the real working config with actual passwords) is excluded via `.gitignore` and has never been committed. The files in `ci/config_ci.env` and `ci/config_ci_arm64.env` contain only placeholder values — no real passwords or tokens.
 
