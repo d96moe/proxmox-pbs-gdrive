@@ -115,9 +115,29 @@ PIOS_URL=$(curl -fsSI https://downloads.raspberrypi.com/raspios_lite_arm64_lates
 PIOS_XZ="${CACHE}/$(basename "${PIOS_URL}")"
 PIOS_IMG="${PIOS_XZ%.xz}"
 echo "Latest: $(basename "${PIOS_URL}")"
-[ -f "${PIOS_XZ}" ] || curl -fsSL --retry 3 -o "${PIOS_XZ}" "${PIOS_URL}"
-curl -fsSL "${PIOS_URL}.sha256" | awk -v f="${PIOS_XZ}" '{print $1"  "f}' | sha256sum -c -
-[ -f "${PIOS_IMG}" ] || xz -dk "${PIOS_XZ}"
+# The cache on the builder is shared by golden-image-arm64 and template-refresh-arm64-pios,
+# which can run at the same time. Plain `[ -f ] || curl -o` let one job checksum the other's
+# half-written download (golden-image-arm64, 2026-11-30). So: one job at a time per image
+# (flock), write to .part and rename (no partial file under the final name), and drop a
+# cached image whose checksum fails, so the next run downloads it again instead of failing forever.
+PIOS_SHA=$(curl -fsSL "${PIOS_URL}.sha256" | awk '{print $1}')
+[ -n "${PIOS_SHA}" ] || { echo "ERROR: could not fetch ${PIOS_URL}.sha256"; exit 1; }
+flock "${PIOS_XZ}.lock" bash -euo pipefail -c '
+    xz_f="$1"; url="$2"; sha="$3"; img="${xz_f%.xz}"
+    if [ ! -f "${xz_f}" ]; then
+        curl -fsSL --retry 3 -o "${xz_f}.part" "${url}"
+        mv -f "${xz_f}.part" "${xz_f}"
+    fi
+    if ! echo "${sha}  ${xz_f}" | sha256sum -c -; then
+        rm -f "${xz_f}" "${img}"
+        echo "ERROR: checksum mismatch, removed the cached image (the next run downloads it again)"
+        exit 1
+    fi
+    if [ ! -f "${img}" ]; then
+        xz -dc "${xz_f}" > "${img}.part"
+        mv -f "${img}.part" "${img}"
+    fi
+' _ "${PIOS_XZ}" "${PIOS_URL}" "${PIOS_SHA}"
 # Keep only the current image (+.xz) in the cache
 find "${CACHE}" -maxdepth 1 -name '*-raspios-*-arm64-lite.img*' \
     ! -name "$(basename "${PIOS_IMG}")*" -delete
