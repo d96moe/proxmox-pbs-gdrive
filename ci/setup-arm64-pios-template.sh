@@ -30,7 +30,9 @@ if qm status ${TEMPLATE_ID} &>/dev/null; then
     qm destroy ${TEMPLATE_ID} --purge 1
     echo "Removed existing VM ${TEMPLATE_ID}"
 fi
+# cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention (2026-11-30).
 qm create ${TEMPLATE_ID} \
+    --cpuunits 50 \
     --name "${TEMPLATE_NAME}" \
     --arch aarch64 \
     --machine virt \

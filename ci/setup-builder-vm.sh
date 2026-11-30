@@ -54,7 +54,9 @@ KEYFILE=$(mktemp)
 trap 'rm -f "${KEYFILE}"' EXIT
 { echo "${JENKINS_PUBKEY}"; [ -n "${EXTRA_PUBKEYS}" ] && echo "${EXTRA_PUBKEYS}"; } > "${KEYFILE}"
 
+# cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention (2026-11-30).
 qm create "${VM_ID}" \
+    --cpuunits 50 \
     --name "${VM_NAME}" \
     --description "Persistent CI builder: all disk-image work happens here, never on the PVE host. Rebuild: ci/setup-builder-vm.sh + ci/provision-builder.sh" \
     --cpu host \
