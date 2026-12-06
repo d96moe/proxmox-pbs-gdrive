@@ -244,6 +244,13 @@ ENDSSH
 set -euo pipefail
 /usr/local/bin/stop-proxmox-backup.sh
 
+# Create the repo on first use (the CI Google account starts empty); a no-op
+# when it exists. A real failure still shows up in the backup below.
+resticprofile \
+    -c /etc/resticprofile/profiles.yaml \
+    -n pbs-backup \
+    init 2>/dev/null || true
+
 resticprofile \
     -c /etc/resticprofile/profiles.yaml \
     -n pbs-backup \
