@@ -398,7 +398,7 @@ CI jobs use a separate CI Google account and CI-only restic/encrypt passwords. N
 
 `config.env` (the real working config with actual passwords) is excluded via `.gitignore` and has never been committed. The files in `ci/config_ci.env` and `ci/config_ci_arm64.env` contain only placeholder values — no real passwords or tokens.
 
-The rclone OAuth token gives access to Google Drive and never touches the repository — it is streamed directly between two SSH sessions by Jenkins at build time and exists only in memory and on the CI VM's filesystem for the duration of the build.
+The CI rclone OAuth token gives access only to the CI Google account's Drive and never touches the repository: Jenkins injects it at build time and streams it over SSH stdin to the CI VM, where it exists only for the duration of the build.
 
 ---
 
