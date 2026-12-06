@@ -177,6 +177,9 @@ proxmox-pbs-gdrive/
 ├── restore-1-install.sh      # Setup step 3: install PBS, rclone, restic, resticprofile
 ├── restore-2-auth.sh         # DR step 5: restore rclone auth + PVE config from GDrive
 ├── restore-3-pve.sh          # Fresh step 6 / DR step 6: wire PBS into PVE
+├── golden-image-sync.sh      # Copies the newest verified golden image from the CI Google account to your Drive
+├── golden-image-sync.service # systemd unit for it (installed by restore-3-pve.sh)
+├── golden-image-sync.timer   # Daily 08:00 timer
 ├── config.env.example        # Template — copy to config.env and fill in your values
 ├── migrate-arm64-pxvirt-to-official.sh  # arm64: move a pxvirt PVE host to official Proxmox arm64 (dry run by default)
 ├── lib/
@@ -499,13 +502,18 @@ The nightly config tarball contains:
 - `/etc/fstab`, network config, custom scripts
 - `/etc/pve-agent/` — PVE agent config (tokens, PBS connection — required if proxmox-backup-gui is deployed)
 - `/opt/pve-agent/*.py` — PVE agent source files (venv excluded, recreatable)
+- `golden-image-sync.sh` and its systemd service and timer
 - every path in `EXTRA_CONFIG_PATHS` (see [Host Extras](#host-extras-optional))
 
 Restoring this tarball on new hardware gives you back rclone auth, the restic password, and the full PVE config — no manual rclone/restic reconfiguration needed.
 
 ### Raspberry Pi 5: start from the golden image (optional, faster)
 
-On a Pi, installing PVE, PBS and the tools from scratch takes a long time. CI builds a **golden image** every week. It is the latest Raspberry Pi OS Lite with official Proxmox VE (arm64), pipbs PBS, restic, rclone, resticprofile and the DR scripts of this repository (`/opt/proxmox-pbs-gdrive`: restore-1/2/3, the migration script, `lib/`, `scripts/`, the config templates, README) already installed. CI publishes it to `bu/golden-image/<date>_<commit>/` in Google Drive **only after a full DR run on it has passed**, and keeps the newest three.
+On a Pi, installing PVE, PBS and the tools from scratch takes a long time. CI builds a **golden image** every week. It is the latest Raspberry Pi OS Lite with official Proxmox VE (arm64), pipbs PBS, restic, rclone, resticprofile and the DR scripts of this repository (`/opt/proxmox-pbs-gdrive`: restore-1/2/3, the migration script, `lib/`, `scripts/`, the config templates, README) already installed. CI publishes it to `bu/golden-image/<date>_<commit>/` in a separate CI Google account **only after a full DR run on it has passed**. It then writes an empty `VERIFIED` marker as the last file and keeps only the newest image there.
+
+**golden-image-sync.** `golden-image-sync.timer` runs `golden-image-sync.sh` on the PVE host every day at 08:00 (`Persistent=true`, so a missed run catches up). The script finds the newest folder in the CI account that contains `VERIFIED` and skips it if it is already in your own Drive. Otherwise it copies it with `rclone copy` and checks the copy with `rclone check`. Only after the check passes does it prune your Drive's `bu/golden-image/` to the newest three folders. If the check fails, nothing is pruned and the service exits non-zero. It uses two rclone remotes in the host `rclone.conf`: `gdrive-ci-ro`, a **read-only** remote for the CI account (the host can never modify CI's images), and `gdrive`, your own Drive. Override with `SRC_REMOTE`, `DST_REMOTE` and `KEEP`. Logs go to the journal (`journalctl -u golden-image-sync`). `restore-3-pve.sh` installs and enables the timer.
+
+> ℹ️ **DR runbook:** the host `rclone.conf` must also contain the `gdrive-ci-ro` remote. It is restored with `/root/.config/rclone/` from the config backup. On new hardware without that backup, add it again with `rclone config` (Drive scope read-only, token from the CI account); until then the sync service fails, which does not affect the backups.
 
 The image is **generic**. It holds software only: no user, SSH key, host keys, machine-id, PVE/PBS keys, hostname/IP or `config.env`. CI fails the build if any of these is found. You add your user and SSH key when you flash it, and everything else comes from your `config.env` and the config backup.
 

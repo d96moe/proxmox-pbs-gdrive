@@ -1,0 +1,12 @@
+[Unit]
+Description=Copy the newest verified golden image from the CI Google account to your own Drive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/bin/golden-image-sync.sh
+TimeoutStartSec=4h
+StandardOutput=journal
+StandardError=journal

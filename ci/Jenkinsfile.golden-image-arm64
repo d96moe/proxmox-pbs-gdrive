@@ -10,8 +10,8 @@
 // 3. Run the full arm64 DR on it: proxmox-ci-dr-arm64 with TEMPLATE_ID=9004.
 //    restore-1 must configure the node and skip the installs; restore-2/3 and
 //    every Scenario B / pairing spec must pass.
-// 4. Only then publish to Google Drive bu/golden-image/<date>_<commit>/ and keep
-//    the newest 3 (ci/publish-golden-image.sh).
+// 4. Only then publish to the CI Google account bu/golden-image/<date>_<commit>/ (VERIFIED marker last) and keep
+//    the newest 1 (ci/publish-golden-image.sh). golden-image-sync.sh on the PVE host copies it to the own Drive.
 //
 // The Pi boot chain itself (firmware, EEPROM, kernel on real hardware) cannot be
 // tested in QEMU — that is the spring hardware test.
@@ -89,11 +89,11 @@ pipeline {
 
         stage('Publish to Google Drive') {
             steps {
-                sh '''
-                    ssh $SSH_OPTS root@$PVE_HOST 'cat /root/.config/rclone/rclone.conf' \
-                        | ssh $SSH_OPTS root@$BUILDER 'mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf'
-                    ssh $SSH_OPTS root@$BUILDER "bash $SRC/ci/publish-golden-image.sh"
-                '''
+                // CI-only rclone.conf (separate CI Google account), piped over ssh stdin
+                withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF')]) {
+                    sh 'ssh $SSH_OPTS root@$BUILDER "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" < "$CI_RCLONE_CONF"'
+                }
+                sh 'ssh $SSH_OPTS root@$BUILDER "bash $SRC/ci/publish-golden-image.sh"'
             }
         }
     }
@@ -107,7 +107,7 @@ pipeline {
             '''
         }
         success {
-            echo "Golden image built, DR-tested on VM ${GOLDEN_TPL} and published to gdrive:bu/golden-image/."
+            echo "Golden image built, DR-tested on VM ${GOLDEN_TPL} and published to the CI account (bu/golden-image/)."
         }
         failure {
             echo "Golden image NOT published — see the failing stage (leak gate, build, or DR on the image)."

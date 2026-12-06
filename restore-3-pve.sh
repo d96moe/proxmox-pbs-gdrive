@@ -141,6 +141,18 @@ TIMEREOF
 systemctl daemon-reload
 systemctl enable --now restic-backup.timer
 
+echo "=== Step 7b: Install golden image sync (CI Google account -> own Drive) ==="
+# Copies the newest VERIFIED golden image from the read-only rclone remote
+# gdrive-ci-ro (restored with /root/.config/rclone/) to the own Drive remote.
+install -m 750 "${SCRIPT_DIR}/golden-image-sync.sh" /usr/local/bin/golden-image-sync.sh
+install -m 644 "${SCRIPT_DIR}/golden-image-sync.service" /etc/systemd/system/golden-image-sync.service
+install -m 644 "${SCRIPT_DIR}/golden-image-sync.timer" /etc/systemd/system/golden-image-sync.timer
+if ! rclone listremotes | grep -qx 'gdrive-ci-ro:'; then
+    echo "  WARNING: rclone remote 'gdrive-ci-ro' is missing from the host rclone.conf — golden-image-sync will fail until it is added"
+fi
+systemctl daemon-reload
+systemctl enable --now golden-image-sync.timer
+
 echo "=== Step 8: Restore pve-agent (monitoring) ==="
 # config backup captures /etc/pve-agent/, /opt/pve-agent/*.py, and the
 # systemd unit — restore-2-auth.sh already extracted them.

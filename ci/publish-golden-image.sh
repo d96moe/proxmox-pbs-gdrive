@@ -12,7 +12,9 @@
 #                            (and boot) partition and keep the PBS partition
 #   golden.env               versions + commit
 #   SHA256SUMS
-# Keeps the newest ${KEEP} image folders and removes older ones.
+#   VERIFIED                 empty marker, written last after `rclone check` passed
+# Keeps the newest ${KEEP} (default 1) image folders and removes older ones.
+# golden-image-sync.sh on the PVE host copies the newest VERIFIED folder to your own Drive.
 #
 # The image is generic (ci/golden-leak-gate.sh), so nothing secret is uploaded.
 # =============================================================================
@@ -22,7 +24,7 @@ set -euo pipefail
 OUT_DIR="${OUT_DIR:-/srv/ci-build/out/golden}"
 REMOTE="${REMOTE:-gdrive}"
 DEST_ROOT="${DEST_ROOT:-bu/golden-image}"
-KEEP="${KEEP:-3}"
+KEEP="${KEEP:-1}"   # the CI account only needs the newest image; the host copies it to your own Drive
 
 [ -f "${OUT_DIR}/golden.img" ] && [ -f "${OUT_DIR}/golden.env" ] \
     || { echo "ERROR: no golden.img/golden.env in ${OUT_DIR}"; exit 1; }
@@ -86,7 +88,12 @@ echo "=== Uploading to ${REMOTE}:${DEST_ROOT}/${TAG}/ ==="
 rclone copy --timeout 30m --retries 3 "${STAGE}/" "${REMOTE}:${DEST_ROOT}/${TAG}/"
 # Verify what landed before pruning anything older
 rclone check --one-way "${STAGE}/" "${REMOTE}:${DEST_ROOT}/${TAG}/" \
-    || { echo "ERROR: upload verification failed — not pruning older images"; exit 1; }
+    || { echo "ERROR: upload verification failed — no VERIFIED marker, not pruning older images"; exit 1; }
+
+# The marker is written LAST: the host-side golden-image-sync.sh only copies
+# folders that contain it, so a half-uploaded folder is never picked up.
+: > "${STAGE}/VERIFIED"
+rclone copyto "${STAGE}/VERIFIED" "${REMOTE}:${DEST_ROOT}/${TAG}/VERIFIED"
 
 echo "=== Keeping the newest ${KEEP} images ==="
 mapfile -t DIRS < <(rclone lsf --dirs-only "${REMOTE}:${DEST_ROOT}/" | sed 's:/$::' | sort -r)

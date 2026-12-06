@@ -374,7 +374,11 @@ PBS comes from pipbs either way, because there is no official PBS arm64 build. O
    It was tested locally against a clean and a deliberately dirty fixture: no false positives, and all 10 planted leaks caught.
 3. **Test copy → template 9004:** `ci/build-pios-disk.sh` runs with `BASE_IMG=golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=9004`. It applies the same boot-layer swap and CI seed as 9003, to a copy only. `ci/setup-arm64-pios-template.sh` takes `TEMPLATE_ID`/`TEMPLATE_NAME`.
 4. **Full DR** = `proxmox-ci-dr-arm64` with `TEMPLATE_ID=9004 PVE_ARM64_SOURCE=official`, and it must be SUCCESS. `restore-1` takes the golden path: PVE is preinstalled, so it configures the node only. Then restore-2/3, the pairing scenarios and Scenario B run.
-5. **Publish** (`ci/publish-golden-image.sh`, on the builder) writes `golden-<date>.img.xz`, `rootfs-`/`bootfs-<date>.tar.zst`, `golden.env` and `SHA256SUMS` to `gdrive:bu/golden-image/<date>_<commit>/`. It verifies the upload with `rclone check` before pruning to the newest 3. Jenkins hands the builder a temporary `rclone.conf` and deletes it in `post`.
+5. **Publish** (`ci/publish-golden-image.sh`, on the builder) writes `golden-<date>.img.xz`, `rootfs-`/`bootfs-<date>.tar.zst`, `golden.env` and `SHA256SUMS` to `gdrive:bu/golden-image/<date>_<commit>/`. It verifies the upload with `rclone check`, then writes an empty `VERIFIED` marker as the very last file, and only then prunes the CI account to the newest 1 folder (a failed check leaves no marker and prunes nothing). The remote `gdrive` on the builder is the separate CI Google account: Jenkins pipes the credential `ci-rclone-conf` to the builder over SSH stdin (no secret on the Groovy command line) and deletes the file in `post`.
+
+**golden-image-sync (host side, not CI).** `golden-image-sync.timer` on the PVE host (daily 08:00) runs `golden-image-sync.sh`. It copies the newest `VERIFIED` folder from the CI account (read-only remote `gdrive-ci-ro`) to the owner's Drive (remote `gdrive`), checks the copy with `rclone check`, and prunes the destination to the newest 3 only after that passes. If the newest folder is already on the destination it does nothing. It is unit-tested by `ci/spec/golden_image_sync_spec.sh` with a stubbed `rclone`. DR note: the host `rclone.conf` must contain `gdrive-ci-ro`.
+
+`ci/publish-golden-image.sh` itself is not unit-tested: it needs loop devices, mounts and a built image, so only the real Jenkins run covers it.
 
 *Gotcha (cloud-init deadlock on first boot):* on the golden image's first boot cloud-init writes `127.0.1.1 <host>` to `/etc/hosts`. pmxcfs refuses a loopback node address, so pve-cluster fails, and pve-firewall-commit / pve-sdn-commit wait for it forever. multi-user.target never completes, and cloud-final is ordered after it. An unbounded `cloud-init status --wait` at the top of `restore-1-install.sh` therefore hung run #8 for 3.5 h, before Step 0 could fix `/etc/hosts`. The wait is now bounded at 10 min. It also stops as soon as cloud-config is done, pve-cluster has failed, and cloud-final is still only queued. Then Step 0 fixes hosts, disables cloud-init and reboots.
 
@@ -388,7 +392,7 @@ Not covered by QEMU: the Pi's own boot chain on real hardware (firmware, EEPROM,
 
 | What | Where it lives | How CI gets it |
 |---|---|---|
-| rclone OAuth token (`rclone.conf`, remote `gdrive`) | Jenkins credential `ci-rclone-conf` (secret file), for a separate CI Google account | `ci/push-ci-secrets.sh` pipes it over SSH stdin to the CI VM during the `Copy credentials` stage |
+| rclone OAuth token (`rclone.conf`, remote `gdrive`) | Jenkins credential `ci-rclone-conf` (secret file), for a separate CI Google account | `ci/push-ci-secrets.sh` pipes it over SSH stdin to the CI VM during the `Copy credentials` stage (the golden image job pipes only the rclone.conf to the builder) |
 | restic repository password | Jenkins credential `ci-restic-password` (secret text), CI-only | Same script, over SSH stdin |
 | config tarball encryption password | Jenkins credential `ci-config-encrypt-password` (secret text), CI-only | Same script, over SSH stdin |
 | PBS user password | `ci/config_ci.env` (placeholder value only) | Read from config file on the CI VM |

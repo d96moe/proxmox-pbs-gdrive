@@ -15,6 +15,7 @@
 #   - /etc/pve-agent/    PVE agent config (tokens, PBS connection)
 #   - /opt/pve-agent/*.py  PVE agent source (venv excluded — recreatable)
 #   - /etc/systemd/system/pve-agent.service  Systemd unit
+#   - golden-image-sync.sh + .service/.timer  (CI golden image -> own Drive)
 #   - EXTRA_CONFIG_PATHS from config.env: host-specific additions (for example
 #     a reverse proxy, firewall rules, a sysctl drop-in) — restore-3-pve.sh
 #     reinstalls EXTRA_PACKAGES, puts these paths back and starts EXTRA_SERVICES
@@ -81,6 +82,9 @@ tar -czf "${TARBALL}" \
     /etc/pve-agent/ \
     $(find /opt/pve-agent -maxdepth 1 -name '*.py' 2>/dev/null) \
     /etc/systemd/system/pve-agent.service \
+    /usr/local/bin/golden-image-sync.sh \
+    /etc/systemd/system/golden-image-sync.service \
+    /etc/systemd/system/golden-image-sync.timer \
     /boot/firmware/config.txt \
     "${EXTRA_PATHS[@]}" \
     2>/dev/null || true
