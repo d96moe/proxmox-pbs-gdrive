@@ -388,10 +388,13 @@ Not covered by QEMU: the Pi's own boot chain on real hardware (firmware, EEPROM,
 
 | What | Where it lives | How CI gets it |
 |---|---|---|
-| rclone OAuth token (`rclone.conf`) | `/root/.config/rclone/rclone.conf` on the PVE host | Piped live over SSH from PVE host to CI VM during `Copy credentials` stage |
-| restic repository password | `/etc/resticprofile/restic-password` on the PVE host | Same — piped live over SSH |
+| rclone OAuth token (`rclone.conf`, remote `gdrive`) | Jenkins credential `ci-rclone-conf` (secret file), for a separate CI Google account | `ci/push-ci-secrets.sh` pipes it over SSH stdin to the CI VM during the `Copy credentials` stage |
+| restic repository password | Jenkins credential `ci-restic-password` (secret text), CI-only | Same script, over SSH stdin |
+| config tarball encryption password | Jenkins credential `ci-config-encrypt-password` (secret text), CI-only | Same script, over SSH stdin |
 | PBS user password | `ci/config_ci.env` (placeholder value only) | Read from config file on the CI VM |
 | SSH private key | Inside Jenkins host at `/var/lib/jenkins/.ssh/id_ed25519` | Jenkins credential store — never in git |
+
+CI jobs use a separate CI Google account and CI-only restic/encrypt passwords. No production secret is copied into CI VMs. Secrets are never passed on a command line or echoed, and the Jenkinsfiles call the script with single-quoted `sh` so Groovy does not interpolate them.
 
 `config.env` (the real working config with actual passwords) is excluded via `.gitignore` and has never been committed. The files in `ci/config_ci.env` and `ci/config_ci_arm64.env` contain only placeholder values — no real passwords or tokens.
 

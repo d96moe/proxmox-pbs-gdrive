@@ -102,29 +102,13 @@ ENDSSH
 
         stage('Copy credentials') {
             steps {
-                echo "Copying rclone.conf and restic-password from PVE host to CI VM..."
-                sh """
-                    # Create required directories on the CI VM
-                    ssh ${SSH_OPTS} root@${VM_IP} \
-                        "mkdir -p /root/.config/rclone /etc/resticprofile"
+                echo "Installing CI-only secrets (from Jenkins credentials) on CI VM..."
+                withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF'),
+                                 string(credentialsId: 'ci-restic-password', variable: 'CI_RESTIC_PW'),
+                                 string(credentialsId: 'ci-config-encrypt-password', variable: 'CI_ENCRYPT_PW')]) {
+                    sh 'ci/push-ci-secrets.sh root@${VM_IP}'
+                }
 
-                    # Relay files through Jenkins (PVE -> Jenkins stdout -> CI VM)
-                    # avoids needing PVE to SSH into the CI VM
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "cat /root/.config/rclone/rclone.conf" | \
-                    ssh ${SSH_OPTS} root@${VM_IP} \
-                        "cat > /root/.config/rclone/rclone.conf"
-
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "cat /etc/resticprofile/restic-password" | \
-                    ssh ${SSH_OPTS} root@${VM_IP} \
-                        "cat > /etc/resticprofile/restic-password"
-
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "cat /etc/resticprofile/config-encrypt-password" | \
-                    ssh ${SSH_OPTS} root@${VM_IP} \
-                        "cat > /etc/resticprofile/config-encrypt-password"
-                """
             }
         }
 
