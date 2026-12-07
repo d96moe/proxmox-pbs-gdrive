@@ -153,6 +153,28 @@ fi
 systemctl daemon-reload
 systemctl enable --now golden-image-sync.timer
 
+echo "=== Step 7c: Re-create the CI storage 'ci' (hard-capped thin LV) if configured ==="
+# The restored /etc/pve/storage.cfg and /etc/fstab may reference a dir storage 'ci' on a
+# dedicated thin LV (pve/ci-store, mounted at /mnt/ci-store with nofail). Its CONTENT is
+# disposable CI data and is not backed up; only the empty volume is re-created here, so
+# CI jobs can rebuild their templates into it. Skipped when no 'ci' storage is configured.
+CI_STORE_SIZE="${CI_STORE_SIZE:-250G}"
+if grep -qE '^dir: ci$' /etc/pve/storage.cfg 2>/dev/null; then
+    if ! lvs pve/ci-store >/dev/null 2>&1; then
+        lvcreate -V "${CI_STORE_SIZE}" -T pve/data -n ci-store
+        mkfs.ext4 -q -L ci-store -m 0 /dev/pve/ci-store
+    fi
+    mkdir -p /mnt/ci-store
+    grep -q '^LABEL=ci-store ' /etc/fstab \
+        || echo 'LABEL=ci-store /mnt/ci-store ext4 defaults,nofail 0 2' >> /etc/fstab
+    systemctl daemon-reload
+    mountpoint -q /mnt/ci-store || mount /mnt/ci-store
+    pvesm set ci --disable 0 2>/dev/null || true
+    pvesm status --storage ci
+else
+    echo "  no 'ci' storage configured, skipping"
+fi
+
 echo "=== Step 8: Restore pve-agent (monitoring) ==="
 # config backup captures /etc/pve-agent/, /opt/pve-agent/*.py, and the
 # systemd unit — restore-2-auth.sh already extracted them.
