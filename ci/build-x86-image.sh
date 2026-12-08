@@ -224,10 +224,14 @@ INNER
 
 # ── Customize ─────────────────────────────────────────────────────────────────
 echo "=== Step 4: virt-customize (install Proxmox VE offline) ==="
+# --run would feed the script text to `sh -c` (dash, ignoring the shebang; Debian 12's dash
+# has no `set -o pipefail`), so upload it and run it with bash explicitly.
+# shellcheck disable=SC2016  # $rc must expand inside the guest
 virt-customize -a work.qcow2 --network \
     --upload ci-vars.env:/tmp/ci-vars.env \
     --upload jenkins_ci.pub:/tmp/jenkins_ci.pub \
-    --run in-image-setup.sh
+    --upload in-image-setup.sh:/tmp/in-image-setup.sh \
+    --run-command 'bash /tmp/in-image-setup.sh; rc=$?; rm -f /tmp/in-image-setup.sh; exit $rc'
 
 # ── Result ────────────────────────────────────────────────────────────────────
 echo "=== Step 5: Compress to ${OUT_DIR}/${OUT_NAME}.qcow2 ==="
@@ -244,4 +248,4 @@ echo ""
 echo "=== Image built ==="
 qemu-img info "${OUT_DIR}/${OUT_NAME}.qcow2" | sed -n '1,4p'
 du -h "${OUT_DIR}/${OUT_NAME}.qcow2" | awk '{print "  on disk: "$1}'
-echo "  Next: ci/publish-template.sh (via the template-refresh job) imports it as template 9001"
+echo "  Next: ci/Jenkinsfile.template-refresh publishes it (publish-template.sh, PVE API token) as template 9001"
