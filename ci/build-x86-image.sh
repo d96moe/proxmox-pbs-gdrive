@@ -17,7 +17,8 @@
 #   1. download the genericcloud image, verify SHA512SUMS
 #   2. virt-resize to ${DISK_SIZE} (root partition expanded, so apt has room)
 #   3. virt-customize: static CI network config (bridge vmbr0 on eth0 with
-#      net.ifnames=0), cloud-init network disabled, Proxmox VE repo,
+#      net.ifnames=0), cloud-init disabled completely (PVE owns hostname,
+#      /etc/hosts and network; SSH host keys made at build), Proxmox VE repo,
 #      dist-upgrade, `apt-get install proxmox-ve`, enterprise repos removed,
 #      Jenkins key as root's authorized_keys, cloud-init state + machine-id reset
 #   The boot check (pvesh get /version over ssh), turning the authorized_keys
@@ -144,14 +145,13 @@ chmod +x /usr/sbin/policy-rc.d
 # Hostname must resolve to the clone's own IP (pve-cluster needs it).
 echo "${GUEST_HOSTNAME}" > /etc/hostname
 grep -qF "${VM_IP} ${GUEST_HOSTNAME}" /etc/hosts || echo "${VM_IP} ${GUEST_HOSTNAME}.local ${GUEST_HOSTNAME}" >> /etc/hosts
-# PVE's cloud-init user-data sets manage_etc_hosts, so cloud-init rewrites /etc/hosts
-# from this template on EVERY boot and maps the hostname to 127.0.1.1 — pmxcfs refuses
-# a loopback node address and pve-cluster never starts (template-refresh #39). Map
-# whatever hostname the clone gets to the CI IP instead (all x86 CI clones use it).
-tmpl=/etc/cloud/templates/hosts.debian.tmpl
-[ -f "$tmpl" ] || { echo "ERROR: $tmpl missing" >&2; exit 1; }
-sed -i "s/^127\.0\.1\.1 /${VM_IP} /" "$tmpl"
-grep -q "^${VM_IP} {{fqdn}} {{hostname}}" "$tmpl" || { echo "ERROR: could not pin the hostname to ${VM_IP} in $tmpl" >&2; cat "$tmpl" >&2; exit 1; }
+# cloud-init OFF, same rule as restore-1-install.sh: once PVE is installed, PVE owns
+# hostname, /etc/hosts and network. PVE's cloud-init user-data sets manage_etc_hosts
+# (and beats any cloud.cfg.d override, arm64 #307/#309), so cloud-init would re-render
+# /etc/hosts on every boot with 127.0.1.1 -> pmxcfs refuses it, pve-cluster never
+# starts and the boot hangs on pve-sdn-commit (template-refresh #38/#39). The image
+# needs nothing from cloud-init: static network above, Jenkins key baked in below.
+touch /etc/cloud/cloud-init.disabled
 
 # Classic eth0 naming: every clone gets a fresh MAC, so a predictable name bound
 # to the template's MAC would never match again.
@@ -222,6 +222,11 @@ echo "nameserver ${NAMESERVER}" > /etc/resolv.conf
 
 # Unique-per-clone state.
 cloud-init clean --logs --seed || true
+# cloud-init is disabled, so nothing creates SSH host keys on first boot; make them
+# now. All CI clones share them (throwaway VMs; CI ssh uses StrictHostKeyChecking=no).
+ssh-keygen -A
+ls /etc/ssh/ssh_host_ed25519_key >/dev/null || { echo "ERROR: no SSH host keys" >&2; exit 1; }
+[ -e /etc/cloud/cloud-init.disabled ] || { echo "ERROR: cloud-init not disabled" >&2; exit 1; }
 truncate -s0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
 apt-get clean
