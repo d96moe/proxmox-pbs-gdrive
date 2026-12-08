@@ -51,7 +51,7 @@ fi
 # package DB mid-transaction — e.g. Ceph libs half-upgraded — and fail with
 # unmet dependencies that look identical to a genuinely broken repo. Wait for
 # cloud-init to fully finish first, same fix already applied to the template
-# build script (setup-x86-template.sh) for the identical race.
+# build script (the former setup-x86-template.sh) for the identical race.
 #
 # The wait must be bounded, though. cloud-final is ordered after multi-user.target,
 # and on the golden image's first boot multi-user never completes: cloud-init renders

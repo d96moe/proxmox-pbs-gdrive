@@ -1,10 +1,23 @@
 // =============================================================================
 // Jenkinsfile.template-refresh — Weekly refresh of the x86_64 CI template (VM 9001)
 //
-// Re-runs ci/setup-x86-template.sh against the PVE host: destroys VM 9001 and
-// rebuilds it from a freshly downloaded Debian Bookworm cloud image, then
-// dist-upgrades and reinstalls Proxmox VE, so the template's own package
-// state stays close to current instead of drifting further every week.
+// Roles (see ci/README.md "Where things run"):
+//   * CI builder VM — builds the disk image OFFLINE (ci/build-x86-image.sh):
+//                     current Debian stable + Proxmox VE, no PVE host access.
+//   * this Jenkins  — streams the image builder -> workspace and publishes it
+//                     through the least-privilege PVE API token ONLY (pve-api +
+//                     publish-template.sh from the private CI tooling repo,
+//                     checked out into tools/proxmox-ci). It never ssh:es to the
+//                     PVE host.
+//
+// publish-template.sh: upload -> staging VM -> import disk -> boot -> verify
+// (ci/verify-x86-template.sh: ssh, `pvesh get /version`, seal) -> stop -> swap
+// (destroy old 9001, full clone staging -> 9001, template, destroy staging).
+// The old template is untouched until the new image booted and passed the check.
+//
+// Site values come from Jenkins global environment variables, never from this
+// public file: PVE_API_URL, PVE_NODE, CI_BUILDER_HOST, CI_X86_TEMPLATE_IP,
+// CI_GATEWAY. The API token is the credential 'pve-ci-token' (a file).
 //
 // Runs early Sunday morning, before the other Sunday/daily CI jobs that clone
 // this template (proxmox-ci-backup, proxmox-ci-dr, and their arm64
@@ -13,7 +26,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the token credential lives on the trusted controller
 
     options {
         // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
@@ -21,7 +34,7 @@ pipeline {
         lock('ci-vm-x86')
         disableConcurrentBuilds()
         timestamps()
-        timeout(time: 30, unit: 'MINUTES')
+        timeout(time: 90, unit: 'MINUTES')
     }
 
     triggers {
@@ -29,28 +42,88 @@ pipeline {
     }
 
     environment {
-        PVE_HOST = "192.168.0.200"
-        SSH_OPTS = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        PVE_CA      = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        SSH_OPTS    = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        IMAGE       = "restore-test-ci.qcow2"
+        TEMPLATE_ID = "9001"
+        STAGING_ID  = "9101"
     }
 
     stages {
-        stage('Refresh x86 template (VM 9001)') {
+        stage('Preflight + tooling') {
             steps {
-                echo "Deploying setup-x86-template.sh to PVE host and rebuilding template 9001..."
-                sh """
-                    scp \${SSH_OPTS} ci/setup-x86-template.sh root@\${PVE_HOST}:/root/setup-x86-template.sh
-                    ssh \${SSH_OPTS} root@\${PVE_HOST} 'bash /root/setup-x86-template.sh'
-                """
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_X86_TEMPLATE_IP CI_GATEWAY; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api + publish-template.sh live only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
+        stage('Build image on builder (offline)') {
+            steps {
+                sh '''
+                    PUBKEY="$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' VM_IP=$CI_X86_TEMPLATE_IP GATEWAY=$CI_GATEWAY bash -s" < ci/build-x86-image.sh
+                '''
+            }
+        }
+
+        stage('Fetch image') {
+            // Simplest robust option: stream the finished (compressed, ~3 GB) qcow2
+            // over ssh into the workspace. The token stays on this controller; the
+            // builder never sees it. The file is removed in post{}.
+            steps {
+                sh '''
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/x86/restore-test-ci.qcow2' > "$IMAGE.part"
+                    mv "$IMAGE.part" "$IMAGE"
+                    ls -l "$IMAGE"
+                '''
+            }
+        }
+
+        stage('Publish template 9001 (pve-api)') {
+            steps {
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        # cloud-init sshkeys must be URL-encoded; arm64 templates read this key back from 9001's config
+                        SSHKEYS="$(jq -rRs '@uri' < /var/lib/jenkins/.ssh/id_ed25519.pub)"
+                        # cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention.
+                        bash tools/proxmox-ci/pve-api/publish-template.sh "$IMAGE" "$TEMPLATE_ID" "$STAGING_ID" \
+                            --set name=restore-test-ci \
+                            --set cpuunits=50 \
+                            --set cores=2 --set memory=2048 \
+                            --set "scsi1=ci:4,format=raw" \
+                            --set "ide2=ci:cloudinit,media=cdrom" \
+                            --set ciuser=root --set cipassword=ci-template-root \
+                            --set "ipconfig0=ip=$CI_X86_TEMPLATE_IP/24,gw=$CI_GATEWAY" \
+                            --set nameserver=8.8.8.8 \
+                            --set "sshkeys=$SSHKEYS" \
+                            --verify-cmd "VM_IP=$CI_X86_TEMPLATE_IP bash $PWD/ci/verify-x86-template.sh"
+                    '''
+                }
             }
         }
     }
 
     post {
+        always {
+            sh '''
+                rm -f "$IMAGE" "$IMAGE.part"
+                ssh $SSH_OPTS root@$CI_BUILDER_HOST 'rm -f /srv/ci-build/out/x86/restore-test-ci.qcow2' || true
+            '''
+        }
         success {
-            echo "x86 template refresh (VM 9001) completed — current Debian Bookworm + current packages"
+            echo "x86 template refresh (VM 9001) completed — current Debian stable + current packages"
         }
         failure {
-            echo "x86 template refresh FAILED — VM 9001 may be left in a partial/destroyed state. Check manually before other CI jobs run (and before the arm64 refresh job, which reads the Jenkins SSH pubkey from 9001)."
+            echo "x86 template refresh FAILED — the old template 9001 is untouched unless the log says 'already destroyed' (then rebuild before other CI jobs run)."
         }
     }
 }
