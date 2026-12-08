@@ -47,7 +47,12 @@ fail() { echo "VERIFY FAIL: $*" >&2; exit 1; }
 
 # cloud-init's own bootstrap holds the apt/dpkg locks; exit 2 = done with a
 # recoverable error (common on cloud images), which is fine here.
-cloud-init status --wait >/dev/null 2>&1 || true
+# Bounded: a boot that never finishes (e.g. pve-cluster down -> pve-sdn-commit waits
+# forever for pmxcfs, template-refresh #38) must fail here, not eat the job timeout.
+ci_rc=0
+timeout 600 cloud-init status --wait >/dev/null 2>&1 || ci_rc=$?
+[ "$ci_rc" -ne 124 ] || fail "cloud-init did not finish within 600 s: $(systemctl list-jobs --no-legend | head -5 | tr '\n' ';')"
+systemctl is-active --quiet pve-cluster || fail "pve-cluster is not active (hostname vs /etc/hosts?)"
 
 pvesh get /version || fail "pvesh get /version failed (Proxmox VE not working)"
 ip -br addr show vmbr0 | grep -qF "${ip_expected}/" || fail "vmbr0 does not carry ${ip_expected}"
