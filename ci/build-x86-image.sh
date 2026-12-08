@@ -144,6 +144,14 @@ chmod +x /usr/sbin/policy-rc.d
 # Hostname must resolve to the clone's own IP (pve-cluster needs it).
 echo "${GUEST_HOSTNAME}" > /etc/hostname
 grep -qF "${VM_IP} ${GUEST_HOSTNAME}" /etc/hosts || echo "${VM_IP} ${GUEST_HOSTNAME}.local ${GUEST_HOSTNAME}" >> /etc/hosts
+# PVE's cloud-init user-data sets manage_etc_hosts, so cloud-init rewrites /etc/hosts
+# from this template on EVERY boot and maps the hostname to 127.0.1.1 — pmxcfs refuses
+# a loopback node address and pve-cluster never starts (template-refresh #39). Map
+# whatever hostname the clone gets to the CI IP instead (all x86 CI clones use it).
+tmpl=/etc/cloud/templates/hosts.debian.tmpl
+[ -f "$tmpl" ] || { echo "ERROR: $tmpl missing" >&2; exit 1; }
+sed -i "s/^127\.0\.1\.1 /${VM_IP} /" "$tmpl"
+grep -q "^${VM_IP} {{fqdn}} {{hostname}}" "$tmpl" || { echo "ERROR: could not pin the hostname to ${VM_IP} in $tmpl" >&2; cat "$tmpl" >&2; exit 1; }
 
 # Classic eth0 naming: every clone gets a fresh MAC, so a predictable name bound
 # to the template's MAC would never match again.
