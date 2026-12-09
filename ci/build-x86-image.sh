@@ -217,8 +217,12 @@ chmod 600 /root/.ssh/authorized_keys
 # resolv.conf: ifupdown2's dns-nameservers needs resolvconf, which is not
 # installed, and systemd-resolved is never fed. Write it directly (done last:
 # the build itself needs the appliance's resolver above).
-rm -f /etc/resolv.conf
-echo "nameserver ${NAMESERVER}" > /etc/resolv.conf
+# NOTE: writing /etc/resolv.conf here does NOT stick: virt-customize restores the
+# guest's original file (the systemd-resolved stub symlink) after --run. With
+# cloud-init disabled nothing else feeds resolved an upstream, so clones had no DNS
+# at all (proxmox-ci-backup #296 / proxmox-ci-dr #75). Configure resolved itself.
+mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNS=%s\n' "${NAMESERVER}" > /etc/systemd/resolved.conf.d/50-ci-dns.conf
 
 # Unique-per-clone state.
 cloud-init clean --logs --seed || true

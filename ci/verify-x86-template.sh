@@ -69,6 +69,10 @@ if [ -L /root/.ssh/authorized_keys ]; then
 fi
 [ ! -L /root/.ssh/authorized_keys ] || fail "authorized_keys is still a symlink"
 ls /etc/apt/sources.list.d/*enterprise* >/dev/null 2>&1 && fail "enterprise apt repo still present"
+# Every consumer job starts with apt; a template without DNS breaks all of them
+# (proxmox-ci-backup #296 / proxmox-ci-dr #75).
+getent hosts deb.debian.org >/dev/null || fail "no DNS on the template (resolv.conf: $(readlink -f /etc/resolv.conf))"
+timeout 120 apt-get update -qq || fail "apt-get update failed on the template"
 
 echo "Resetting cloud-init state so clones get a genuine first boot..."
 cloud-init clean --logs --seed
