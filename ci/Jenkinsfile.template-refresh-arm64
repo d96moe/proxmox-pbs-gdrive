@@ -106,6 +106,7 @@ pipeline {
                             --from-shell "$SHELL_ID" --no-boot \
                             --set name=arm64-restore-ci \
                             --set boot=order=scsi0 \
+                            --set scsihw=virtio-scsi-pci \
                             --set "scsi1=ci:4,format=raw" \
                             --set "scsi2=ci:cloudinit,media=cdrom" \
                             --set ciuser=root --set cipassword=ci-template-root \

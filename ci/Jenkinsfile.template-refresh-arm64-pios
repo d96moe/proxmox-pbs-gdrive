@@ -106,6 +106,7 @@ pipeline {
                             --from-shell "$SHELL_ID" --smoke-vmid "$SMOKE_ID" \
                             --set name=arm64-pios-restore-ci \
                             --set boot=order=scsi0 \
+                            --set scsihw=virtio-scsi-pci \
                             --set "scsi1=ci:4,format=raw" \
                             --set "description=$DESC" \
                             --verify-cmd "VM_IP=$CI_ARM64_TEMPLATE_IP GATEWAY=$CI_GATEWAY bash $PWD/ci/verify-arm64-pios-template.sh"

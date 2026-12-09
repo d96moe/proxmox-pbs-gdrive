@@ -27,7 +27,7 @@ pipeline {
     options {
         disableConcurrentBuilds()
         timestamps()
-        // build ~1-2 h (ZFS DKMS under qemu-user) + DR ~3 h + publish
+        // typical total ~1 h (build + DR-arm64 ~30-45 min + publish); generous cap for slow ZFS DKMS under qemu-user
         timeout(time: 480, unit: 'MINUTES')
     }
 
@@ -95,6 +95,7 @@ pipeline {
                             --from-shell "$SHELL_ID" --no-boot \
                             --set name=arm64-golden-test \
                             --set boot=order=scsi0 \
+                            --set scsihw=virtio-scsi-pci \
                             --set "scsi1=ci:4,format=raw" \
                             --set "description=$DESC"
                         rm -f "$IMAGE"   # free the workspace before the multi-hour DR stage
