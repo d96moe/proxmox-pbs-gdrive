@@ -21,10 +21,10 @@ Jenkins pipelines automatically verify the scripts end-to-end on real Proxmox VM
 | Pipeline | Jenkins job | Jenkinsfile | Schedule | What it tests |
 |---|---|---|---|---|
 | Template refresh (x86) | `proxmox-ci-template-refresh` | `ci/Jenkinsfile.template-refresh` | Sundays ~03:00 | Builds the 9001 image offline on the CI builder (current Debian stable + Proxmox VE) and publishes it through the PVE API token |
-| Template refresh (ARM64) | `proxmox-ci-template-refresh-arm64` | `ci/Jenkinsfile.template-refresh-arm64` | Sundays ~04:00 | Rebuilds CI template VM 9002 from a fresh Trixie arm64 image |
+| Template refresh (ARM64) | `proxmox-ci-template-refresh-arm64` | `ci/Jenkinsfile.template-refresh-arm64` | Sundays ~04:00 | Builds the 9002 image offline on the CI builder (vanilla current Debian stable arm64 cloud image) and publishes it through the PVE API token |
 | Dependency check (ARM64, L2) | `proxmox-ci-arm64-deps` | `ci/Jenkinsfile.arm64-deps` | Nightly ~02:00 | Simulates installing pxvirt PVE + pipbs PBS in an arm64 chroot of the latest Pi OS (~2 min). Green = latest of both installs together, yellow = only the PBS fallback works, red = PVE does not resolve |
 | Golden image (ARM64, Pi 5) | `proxmox-ci-golden-image-arm64` | `ci/Jenkinsfile.golden-image-arm64` | Saturdays ~06:00 | Builds the generic golden DR image (Pi OS Lite + official PVE + pipbs PBS + tools), leak-gates it, runs the full arm64 DR on a test copy (template 9004) and publishes it to `gdrive:bu/golden-image/` only if that passes |
-| Template refresh (ARM64, Pi OS) | `proxmox-ci-template-refresh-arm64-pios` | `ci/Jenkinsfile.template-refresh-arm64-pios` | Sundays ~05:00 | Rebuilds VM 9003 from the latest Raspberry Pi OS Lite arm64 (boot layer swapped), smoke-boots a clone, then templates it |
+| Template refresh (ARM64, Pi OS) | `proxmox-ci-template-refresh-arm64-pios` | `ci/Jenkinsfile.template-refresh-arm64-pios` | Sundays ~05:00 | Rebuilds VM 9003 from the latest Raspberry Pi OS Lite arm64 (boot layer swapped), smoke-boots a throwaway clone, then publishes it as the template through the PVE API token |
 | Scenario A | `proxmox-ci-backup` | `ci/Jenkinsfile.shellspec` | Nightly ~21:00 | Install + PBS backup + GDrive backup |
 | Scenario B (DR) | `proxmox-ci-dr` | `ci/Jenkinsfile.shellspec-dr` | Sundays ~21:00 | Full DR restore from GDrive |
 | Scenario A (ARM64) | `proxmox-ci-backup-arm64` | `ci/Jenkinsfile.shellspec-arm64` | Nightly ~22:00 | Same as A, emulated arm64 on x86_64 host |
@@ -32,7 +32,7 @@ Jenkins pipelines automatically verify the scripts end-to-end on real Proxmox VM
 
 Scenario B depends on Scenario A having run at least once (needs a restic snapshot and config tarball on Google Drive).
 
-The two template-refresh jobs exist so the CI template VMs (9001/9002) don't silently drift further behind current Debian every week — they destroy and rebuild the template from a fresh cloud image each run, before any other job that day clones it. The x86 refresh must run before the arm64 one: the arm64 template's cloud-init SSH key is extracted live from VM 9001's config. The x86 template is built offline on the CI builder (`ci/build-x86-image.sh`) and published through the least-privilege PVE API token (`ci/Jenkinsfile.template-refresh`); the arm64 one is still rebuilt by `ci/setup-arm64-template.sh`. `restore-1-install.sh`'s own `apt_get dist-upgrade` during restore stays in place regardless — it's what makes a genuine disaster recovery (no template at all) work, and is a harmless no-op against an already-fresh template.
+The two template-refresh jobs exist so the CI template VMs (9001/9002) don't silently drift further behind current Debian every week — they destroy and rebuild the template from a fresh cloud image each run, before any other job that day clones it. The two refreshes are independent of each other (the arm64 template's cloud-init SSH key comes from the Jenkins controller's key file, not from VM 9001). Both templates are built offline on the CI builder (`ci/build-x86-image.sh`, `ci/build-arm64-image.sh`) and published through the least-privilege PVE API token (`ci/Jenkinsfile.template-refresh`, `ci/Jenkinsfile.template-refresh-arm64`). `restore-1-install.sh`'s own `apt_get dist-upgrade` during restore stays in place regardless — it's what makes a genuine disaster recovery (no template at all) work, and is a harmless no-op against an already-fresh template.
 
 Side benefit: since the same-day CI runs (install, backup, DR restore) exercise this freshly-updated OS/package set before any real production host gets manually `apt upgrade`d, a weekly CI failure here is an early warning that a pending upstream Debian/Proxmox package update breaks something — a canary, ahead of applying that same update in prod. This happens at two layers: the refresh job itself tests a clean `apt-get install proxmox-ve` against the latest OS image, and the same-day downstream jobs test the full `restore-1-install.sh` install flow against that same fresh image — so either a plain package install or this repo's own install logic breaking on the latest packages gets caught here first.
 
@@ -177,7 +177,8 @@ Each Scenario A job ends with `restic unlock` followed by `forget --keep-last 1 
 - Jenkins running (for example in a container on the PVE host)
 - Jenkins Pipeline plugin installed
 - The x86_64 PVE host must have template VM 9001 — run the `proxmox-ci-template-refresh` job once to create it (see *Template 9001* below)
-- The x86_64 PVE host must have template VM 9002 — run `ci/setup-arm64-template.sh` once to create it. No Pi 5 or separate arm64 hardware needed.
+- The x86_64 PVE host must have template VM 9002 — run the `proxmox-ci-template-refresh-arm64` job once to create it (see *Template 9002* below). No Pi 5 or separate arm64 hardware needed.
+- Host prerequisite for all arm64 templates (one-time host setup, not done by any job): the arm64 UEFI firmware must be installed on the PVE host (`apt-get install ovmf`) and `AAVMF_CODE.fd` / `AAVMF_VARS.fd` from `/usr/share/AAVMF/` symlinked into `/usr/share/pve-edk2-firmware/`.
 
 **Adapt IPs to your network:**
 
@@ -189,14 +190,14 @@ The Jenkinsfiles and setup scripts contain IPs specific to this setup. Change th
 | `VM_IP` | x86 Jenkinsfiles (top) | (your IP) | Free IP for the x86 CI VM |
 | `VM_IP` | arm64 Jenkinsfiles (top) | (your IP) | Free IP for the arm64 CI VM |
 | `CI_X86_TEMPLATE_IP` / `CI_GATEWAY` | Jenkins global environment (read by `ci/Jenkinsfile.template-refresh`, passed to `ci/build-x86-image.sh` as `VM_IP` / `GATEWAY`) | (set in Jenkins, not in the repo) | Same IP + your gateway |
-| `VM_IP` / `GATEWAY` | `ci/setup-arm64-template.sh` | (your IP) / (your gateway) | Same IP + your gateway |
+| `CI_ARM64_TEMPLATE_IP` / `CI_GATEWAY` | Jenkins global environment (read by `ci/Jenkinsfile.template-refresh-arm64` and `ci/Jenkinsfile.template-refresh-arm64-pios`, which pass them to the template's cloud-init `ipconfig0` and `ci/verify-arm64-pios-template.sh`) | (set in Jenkins, not in the repo) | Free IP for the arm64 CI VM + your gateway |
 
 The test VMs are **created by Jenkins** from these templates at the start of each build and destroyed afterwards. No persistent test node to maintain.
 
 **Network.** Consider putting CI guests (test VMs, builder, Jenkins) on an isolated network, so a broken or hostile build cannot reach the rest of your LAN. Adapt the bridge and IPs in the setup scripts and Jenkinsfiles to your environment. Templates and the builder are created with `cpuunits 50`, so CI yields CPU to other guests under contention.
 
 **Jenkins credentials** (configure in Jenkins → Manage Credentials):
-- One SSH key pair is used for everything — SSHing into the PVE host to run `qm` commands, and SSHing into the cloned test VMs. `ci/setup-arm64-template.sh` injects the public key via cloud-init (the arm64 template never boots during its own build, so cloud-init gets a genuine first run on every clone). `ci/build-x86-image.sh` and `ci/verify-x86-template.sh` instead bake the key into a real `/root/.ssh/authorized_keys` file directly, after installing proxmox-ve — cloud-init's own key injection is unreliable there (pve-cluster turns that path into a symlink into `/etc/pve`, which is never mounted on these single-node clones, so a cloud-init-injected key silently stops working; see the commit history around 2026-08-24 for the full chain of x86 template network/auth fixes if this needs revisiting).
+- One SSH key pair is used for everything — SSHing into the PVE host to run `qm` commands, and SSHing into the cloned test VMs. `ci/Jenkinsfile.template-refresh-arm64` sets the public key as the template's cloud-init `sshkeys` through the API (the arm64 template never boots during its own build, so cloud-init gets a genuine first run on every clone). `ci/build-x86-image.sh` and `ci/verify-x86-template.sh` instead bake the key into a real `/root/.ssh/authorized_keys` file directly, after installing proxmox-ve — cloud-init's own key injection is unreliable there (pve-cluster turns that path into a symlink into `/etc/pve`, which is never mounted on these single-node clones, so a cloud-init-injected key silently stops working; see the commit history around 2026-08-24 for the full chain of x86 template network/auth fixes if this needs revisiting).
 
   **Step 1** — Generate the key on the Jenkins host (where Jenkins runs):
   ```bash
@@ -210,7 +211,7 @@ The test VMs are **created by Jenkins** from these templates at the start of eac
   mkdir -p /root/.ssh
   pct exec 200 -- cat /var/lib/jenkins/.ssh/id_ed25519.pub > /root/.ssh/jenkins_ci.pub
   ```
-  The x86 template no longer needs this file: `ci/Jenkinsfile.template-refresh` hands the public key to `ci/build-x86-image.sh` on the builder (and sets it as the template's cloud-init `sshkeys` through the API). The arm64 template script re-derives its own copy from VM 9001's config each run, so it stays in sync automatically as long as the x86 refresh keeps running.
+  The x86 template no longer needs this file: `ci/Jenkinsfile.template-refresh` hands the public key to `ci/build-x86-image.sh` on the builder (and sets it as the template's cloud-init `sshkeys` through the API). The arm64 refresh job reads the same key file on the Jenkins controller (`/var/lib/jenkins/.ssh/id_ed25519.pub`), so it no longer depends on template 9001 or on the x86 refresh running first.
 
 **CI config files (`ci/config_ci.env`, `ci/config_ci_arm64.env`):**
 
@@ -240,7 +241,7 @@ For each pipeline, set the **Script Path** in the Jenkins job to the Jenkinsfile
 | proxmox-ci-backup-arm64 | `ci/Jenkinsfile.shellspec-arm64` |
 | proxmox-ci-dr-arm64 | `ci/Jenkinsfile.shellspec-dr-arm64` |
 
-The two template-refresh jobs need no `ci/config_ci*.env` setup and don't clone a test VM — the x86 job builds on the builder and publishes through the PVE API (no ssh to the PVE host, see *Template 9001*); the arm64 job still SSHes to the PVE host and rebuilds 9002 in place. The only prerequisite is that the SSH key from Step 2/3 above is already working.
+The two template-refresh jobs need no `ci/config_ci*.env` setup and don't clone a test VM — the template jobs (x86, arm64 Debian, arm64 Pi OS) build on the builder and publish through the PVE API (no ssh to the PVE host, see *Template 9001*), and so does the golden-image job for its test template 9004. The only prerequisite is that the SSH key from Step 2/3 above is already working.
 
 ### Where things run
 
@@ -263,7 +264,7 @@ ssh root@<builder> bash -s < ci/provision-builder.sh
 
 `provision-builder.sh` is idempotent: re-run it to bring the tool set up to date.
 
-The Pi OS template (9003) and the x86 template (9001) are built on the builder; 9001 is published through the PVE API with a least-privilege token (the private CI tooling repo's `pve-api` + `publish-template.sh`, no ssh to the PVE host). Template 9002 still downloads its cloud image onto the PVE host's ISO storage and is due to move to the builder too.
+All template images are built on the builder (9001 `ci/build-x86-image.sh`, 9002 `ci/build-arm64-image.sh`, 9003 and the golden test copy 9004 `ci/build-pios-disk.sh`) and published through the PVE API with a least-privilege token (the private CI tooling repo's `pve-api` + `publish-template.sh`, run on the Jenkins controller, no ssh to the PVE host). The arm64 templates are created as clones of aarch64 shell VMs (9040 for 9002, 9041 for 9003/9004) because the token cannot set `arch`.
 
 ### arm64 dependency check (L2)
 
@@ -291,8 +292,8 @@ Both pipeline families clone a fresh VM from a template for each build and destr
 | Template ID | Name | Used by | Base OS | PVE pre-installed | Script |
 |---|---|---|---|---|---|
 | 9001 | `restore-test-ci` | x86_64 pipelines | Debian stable x86_64 | Yes | `ci/build-x86-image.sh` (builder, offline) + `publish-template.sh` via the PVE API |
-| 9002 | `arm64-restore-ci` | arm64 pipelines (default) | Debian Trixie arm64 | No (installed by CI) | `ci/setup-arm64-template.sh` |
-| 9003 | `arm64-pios-restore-ci` | arm64 pipelines (**default**) | **Latest Raspberry Pi OS Lite arm64** (boot layer swapped) | No (installed by CI) | `ci/build-pios-disk.sh` (builder) + `ci/setup-arm64-pios-template.sh` (PVE, qm only) |
+| 9002 | `arm64-restore-ci` | arm64 pipelines (default) | Debian Trixie arm64 | No (installed by CI) | `ci/build-arm64-image.sh` (builder, offline) + `publish-template.sh` via the PVE API |
+| 9003 | `arm64-pios-restore-ci` | arm64 pipelines (**default**) | **Latest Raspberry Pi OS Lite arm64** (boot layer swapped) | No (installed by CI) | `ci/build-pios-disk.sh` (builder) + `publish-template.sh` via the PVE API, smoke test `ci/verify-arm64-pios-template.sh` |
 
 **Why the difference?** x86_64 PVE installs cleanly from official repos so it's baked into the template. For arm64, installing pxvirt (the community ARM64 PVE port) is exactly what we want to test, so the template starts as plain Debian and `restore-1-install.sh` Step 0 installs pxvirt during the CI run.
 
@@ -311,13 +312,12 @@ A purge-destroy of the old 9001 also removes its VMID from any backup job; the t
 
 The OS disk is `scsi0` and the PBS data disk is `scsi1`. Never address them as `/dev/sda` / `/dev/sdb`: the kernel doesn't guarantee sdX order between the two, and on 2026-11-01 `scsi1` came up as `sda`. That broke the template refresh (grub-pc was preseeded to install onto the empty data disk) and the backup pipeline (it tried to format the OS disk). The offline build now skips the grub boot-sector step entirely (the cloud image already has one); `config_ci.env` and the pipelines' *Prepare disk* stage resolve them through `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` / `...-drive-scsi1` instead. The arm64 config already detects the data disk dynamically.
 
-**Template 9002 (arm64):** Run once on the x86_64 PVE host:
+**Template 9002 (arm64):** built weekly by `proxmox-ci-template-refresh-arm64` (`ci/Jenkinsfile.template-refresh-arm64`, Sundays ~04:00); run the job once to create it.
 
-```bash
-./ci/setup-arm64-template.sh
-```
+1. On the **builder**, `ci/build-arm64-image.sh` resolves the current Debian stable codename, downloads the `genericcloud-arm64-daily` image, verifies it against the directory's `SHA512SUMS` and resizes it to 32 GB. The image stays vanilla (no `virt-customize`, never booted), so cloud-init gets a genuine first run on every clone.
+2. Jenkins streams the file into its workspace and calls `publish-template.sh --from-shell 9040 --no-boot`: upload as an import volume, full-clone the aarch64 shell VM 9040 as staging VM 9102, import the disk, set the cloud-init drive (must be `scsi` on arm64/virt, there is no IDE bus), user, IP, nameserver and the Jenkins public key through the API, then replace 9002 with a full clone of staging and convert it to a template. Nothing is booted.
 
-This installs AAVMF arm64 UEFI firmware, downloads a vanilla Debian Trixie arm64 cloud image, creates a QEMU VM with `--arch aarch64` for full emulation, and converts it to a template. No Pi 5 or separate arm64 hardware required.
+Site values are Jenkins global environment variables: `PVE_API_URL`, `PVE_NODE`, `CI_BUILDER_HOST`, `CI_ARM64_TEMPLATE_IP`, `CI_GATEWAY`; the credential `pve-ci-token` is the API token file. The arm64 UEFI firmware on the PVE host is a one-time host prerequisite (see *Prerequisites*). No Pi 5 or separate arm64 hardware required.
 
 **Template 9003 (arm64, Raspberry Pi OS):** built weekly by `proxmox-ci-template-refresh-arm64-pios` (`ci/Jenkinsfile.template-refresh-arm64-pios`, Sundays ~05:00, after 9002).
 
@@ -328,7 +328,7 @@ This installs AAVMF arm64 UEFI firmware, downloads a vanilla Debian Trixie arm64
 - A standalone GRUB EFI binary on the FAT partition that boots that kernel.
 - The NoCloud seed files, written the way Raspberry Pi Imager writes them.
 
-The disk is built on the **CI builder VM** (see *Where things run*). The PVE host only imports the finished qcow2 (`ci/setup-arm64-pios-template.sh`, qm only).
+The disk is built on the **CI builder VM** (see *Where things run*). Jenkins streams the finished qcow2 into its workspace and `publish-template.sh --from-shell 9041 --smoke-vmid 9198` imports it through the PVE API token (no ssh to the PVE host).
 
 *Gotcha:* the seed sets `manage_etc_hosts: true`, so cloud-init rewrites `/etc/hosts` on every boot. Once PVE is installed that breaks the next reboot: pmxcfs can't resolve the node name, `/etc/pve` stays empty, and root's `authorized_keys`, a symlink into `/etc/pve/priv/`, points nowhere. SSH then answers `Permission denied (publickey)` (backup-arm64 #307). A real Pi flashed with Raspberry Pi Imager has the same seed, so this was a real DR bug. The "Fix pve-cluster" stage used to patch `/etc/hosts` itself and so hid it. Build #309 confirmed it was not a network problem: after the reboot, the same MAC and the same host key answered on the CI IP, and they refused the key. It also showed that a `manage_etc_hosts: false` drop-in in `cloud.cfg.d` is not enough, because the seed's user-data overrides it.
 
@@ -375,7 +375,7 @@ PBS comes from pipbs either way, because there is no official PBS arm64 build. O
    - credentials in the boot seed
 
    It was tested locally against a clean and a deliberately dirty fixture: no false positives, and all 10 planted leaks caught.
-3. **Test copy → template 9004:** `ci/build-pios-disk.sh` runs with `BASE_IMG=golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=9004`. It applies the same boot-layer swap and CI seed as 9003, to a copy only. `ci/setup-arm64-pios-template.sh` takes `TEMPLATE_ID`/`TEMPLATE_NAME`.
+3. **Test copy → template 9004:** `ci/build-pios-disk.sh` runs with `BASE_IMG=golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=9004`. It applies the same boot-layer swap and CI seed as 9003, to a copy only. The job then imports it as 9004 with `publish-template.sh --from-shell 9041 --no-boot` (PVE API token, staging VM 9104; the test template is never booted during the build).
 4. **Full DR** = `proxmox-ci-dr-arm64` with `TEMPLATE_ID=9004 PVE_ARM64_SOURCE=official`, and it must be SUCCESS. `restore-1` takes the golden path: PVE is preinstalled, so it configures the node only. Then restore-2/3, the pairing scenarios and Scenario B run.
 5. **Publish** (`ci/publish-golden-image.sh`, on the builder) writes `golden-<date>.img.xz`, `rootfs-`/`bootfs-<date>.tar.zst`, `golden.env` and `SHA256SUMS` to `gdrive:bu/golden-image/<date>_<commit>/`. It verifies the upload with `rclone check`, then writes an empty `VERIFIED` marker as the very last file, and only then prunes the CI account to the newest 1 folder (a failed check leaves no marker and prunes nothing). The remote `gdrive` on the builder is the separate CI Google account: Jenkins pipes the credential `ci-rclone-conf` to the builder over SSH stdin (no secret on the Groovy command line) and deletes the file in `post`.
 

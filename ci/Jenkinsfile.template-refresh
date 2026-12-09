@@ -21,7 +21,7 @@
 //
 // Runs early Sunday morning, before the other Sunday/daily CI jobs that clone
 // this template (proxmox-ci-backup, proxmox-ci-dr, and their arm64
-// counterparts, which depend on this one running first — see
+// counterparts, which refresh themselves independently — see
 // ci/Jenkinsfile.template-refresh-arm64).
 // =============================================================================
 
@@ -92,7 +92,7 @@ pipeline {
                 withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
                     sh '''
                         export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
-                        # cloud-init sshkeys must be URL-encoded; arm64 templates read this key back from 9001's config
+                        # cloud-init sshkeys must be URL-encoded
                         SSHKEYS="$(jq -rRs '@uri' < /var/lib/jenkins/.ssh/id_ed25519.pub)"
                         # cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention.
                         bash tools/proxmox-ci/pve-api/publish-template.sh "$IMAGE" "$TEMPLATE_ID" "$STAGING_ID" \

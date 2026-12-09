@@ -1,20 +1,38 @@
 // =============================================================================
 // Jenkinsfile.template-refresh-arm64 — Weekly refresh of the arm64 CI template (VM 9002)
 //
-// Re-runs ci/setup-arm64-template.sh against the PVE host: destroys VM 9002
-// and rebuilds it from a freshly downloaded Debian Trixie arm64 cloud image
-// (no boot/upgrade needed — the "daily/latest" image build is the freshness
-// source), so the template's own package state stays close to current
-// instead of drifting further every week.
+// Roles (see ci/README.md "Where things run"):
+//   * CI builder VM — builds the disk image OFFLINE (ci/build-arm64-image.sh):
+//                     current Debian stable arm64 genericcloud image, checksum-
+//                     verified, resized to 32G. Vanilla: nothing is installed.
+//   * this Jenkins  — streams the image builder -> workspace and publishes it
+//                     through the least-privilege PVE API token ONLY (pve-api +
+//                     publish-template.sh from the private CI tooling repo,
+//                     checked out into tools/proxmox-ci). It never ssh:es to the
+//                     PVE host.
 //
-// Requires VM 9001 to already exist (the Jenkins SSH pubkey is extracted from
-// its config) — runs after ci/Jenkinsfile.template-refresh, and well before
-// the other Sunday/daily CI jobs that clone this template
-// (proxmox-ci-backup-arm64, proxmox-ci-dr-arm64).
+// publish-template.sh (--from-shell 9040 --no-boot): upload -> staging VM (full
+// clone of the aarch64 shell VM 9040) -> import disk -> NEVER booted -> swap (destroy
+// old 9002, full clone staging -> 9002, template, destroy staging). The image
+// stays unbooted so cloud-init gets a genuine first run on every clone. The old
+// template is untouched until the new staging VM was created and imported.
+//
+// Host prerequisite (one-time, already done, not part of this job): the PVE host
+// has the arm64 UEFI firmware (apt package ovmf) with AAVMF_CODE.fd / AAVMF_VARS.fd
+// symlinked into /usr/share/pve-edk2-firmware/. See ci/README.md.
+//
+// Site values come from Jenkins global environment variables, never from this
+// public file: PVE_API_URL, PVE_NODE, CI_BUILDER_HOST, CI_ARM64_TEMPLATE_IP,
+// CI_GATEWAY. The API token is the credential 'pve-ci-token' (a file). The
+// Jenkins public key for the template's cloud-init comes from the Jenkins user's
+// own key file, so this job no longer depends on the x86 refresh running first.
+//
+// Runs early Sunday morning, before the other Sunday/daily CI jobs that clone
+// this template (proxmox-ci-backup-arm64, proxmox-ci-dr-arm64).
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the token credential lives on the trusted controller
 
     options {
         // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
@@ -22,7 +40,7 @@ pipeline {
         lock('ci-vm-arm64')
         disableConcurrentBuilds()
         timestamps()
-        timeout(time: 30, unit: 'MINUTES')
+        timeout(time: 45, unit: 'MINUTES')
     }
 
     triggers {
@@ -30,28 +48,88 @@ pipeline {
     }
 
     environment {
-        PVE_HOST = "192.168.0.200"
-        SSH_OPTS = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        PVE_CA      = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        SSH_OPTS    = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        IMAGE       = "arm64-restore-ci.qcow2"
+        TEMPLATE_ID = "9002"
+        STAGING_ID  = "9102"
+        SHELL_ID    = "9040"
     }
 
     stages {
-        stage('Refresh arm64 template (VM 9002)') {
+        stage('Preflight + tooling') {
             steps {
-                echo "Deploying setup-arm64-template.sh to PVE host and rebuilding template 9002..."
-                sh """
-                    scp \${SSH_OPTS} ci/setup-arm64-template.sh root@\${PVE_HOST}:/root/setup-arm64-template.sh
-                    ssh \${SSH_OPTS} root@\${PVE_HOST} 'bash /root/setup-arm64-template.sh'
-                """
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_ARM64_TEMPLATE_IP CI_GATEWAY; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api + publish-template.sh live only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
+        stage('Build image on builder (offline)') {
+            steps {
+                sh '''
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "bash -s" < ci/build-arm64-image.sh
+                '''
+            }
+        }
+
+        stage('Fetch image') {
+            // Stream the finished qcow2 (~0.3 GB) over ssh into the workspace. The
+            // token stays on this controller; the builder never sees it. The file is
+            // removed in post{}.
+            steps {
+                sh '''
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/arm64/arm64-restore-ci.qcow2' > "$IMAGE.part"
+                    mv "$IMAGE.part" "$IMAGE"
+                    ls -l "$IMAGE"
+                '''
+            }
+        }
+
+        stage('Publish template 9002 (pve-api)') {
+            steps {
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        # cloud-init sshkeys must be URL-encoded
+                        SSHKEYS="$(jq -rRs '@uri' < /var/lib/jenkins/.ssh/id_ed25519.pub)"
+                        # The cloud-init drive must be scsi on arm64/virt (no IDE bus). The aarch64 shell VM 9040
+                        # carries `arch` (which the token cannot set) and the VM hardware definition.
+                        bash tools/proxmox-ci/pve-api/publish-template.sh "$IMAGE" "$TEMPLATE_ID" "$STAGING_ID" \
+                            --from-shell "$SHELL_ID" --no-boot \
+                            --set name=arm64-restore-ci \
+                            --set boot=order=scsi0 \
+                            --set "scsi1=ci:4,format=raw" \
+                            --set "scsi2=ci:cloudinit,media=cdrom" \
+                            --set ciuser=root --set cipassword=ci-template-root \
+                            --set "ipconfig0=ip=$CI_ARM64_TEMPLATE_IP/24,gw=$CI_GATEWAY" \
+                            --set nameserver=8.8.8.8 \
+                            --set "sshkeys=$SSHKEYS"
+                    '''
+                }
             }
         }
     }
 
     post {
+        always {
+            sh '''
+                rm -f "$IMAGE" "$IMAGE.part"
+                ssh $SSH_OPTS root@$CI_BUILDER_HOST 'rm -f /srv/ci-build/out/arm64/arm64-restore-ci.qcow2 /srv/ci-build/out/arm64/arm64-restore-ci.env' || true
+            '''
+        }
         success {
-            echo "arm64 template refresh (VM 9002) completed — current Debian Trixie arm64 cloud image"
+            echo "arm64 template refresh (VM 9002) completed — current Debian stable arm64 cloud image"
         }
         failure {
-            echo "arm64 template refresh FAILED — check manually before other arm64 CI jobs run (proxmox-ci-backup-arm64, proxmox-ci-dr-arm64 clone VM 9002)."
+            echo "arm64 template refresh FAILED — the old template 9002 is untouched unless the log says 'already destroyed' (then rebuild before other arm64 CI jobs run)."
         }
     }
 }

@@ -4,7 +4,8 @@
 # CI BUILDER VM, never on the PVE host)
 #
 # Output: ${OUT_DIR}/pios-ci.qcow2 + ${OUT_DIR}/pios-ci.env (metadata).
-# ci/setup-arm64-pios-template.sh then imports it on the PVE host (qm only).
+# The Jenkins job then publishes it through the PVE API token
+# (publish-template.sh, no ssh to the PVE host).
 #
 #   * Disk = the LATEST official Raspberry Pi OS Lite arm64 image, unmodified
 #     userland: same apt sources (incl. archive.raspberrypi.com), same defaults

@@ -5,22 +5,32 @@
 // Roles (see ci/README.md "Where things run"):
 //   * CI builder VM  — builds the disk image (ci/build-pios-disk.sh): download,
 //                      loop-mount, swap the boot layer, write the NoCloud seed.
-//   * PVE host       — qm operations only (ci/setup-arm64-pios-template.sh):
-//                      import the finished disk as VM 9003, clone, template.
-//   * this Jenkins   — orchestration only; streams the artifact builder -> PVE.
+//   * this Jenkins   — streams the image builder -> workspace and publishes it
+//                      through the least-privilege PVE API token ONLY (pve-api +
+//                      publish-template.sh from the private CI tooling repo,
+//                      checked out into tools/proxmox-ci). It never ssh:es to the
+//                      PVE host.
 //
 // 1. Build the disk on the builder.
-// 2. Import it on the PVE host as VM 9003 (not yet a template).
-// 3. Smoke test: boot a throwaway full clone (VM 9198) and check it over SSH —
-//    Pi OS userland, swapped kernel running, Pi apt sources present, cloud-init
-//    done, network + DNS up, /boot/firmware mounted.
-// 4. Only if the smoke test passes: `qm template 9003`.
+// 2. publish-template.sh (--from-shell 9041 --smoke-vmid 9198): upload -> staging
+//    VM (full clone of the aarch64 shell 9041) -> import disk. The staging VM is
+//    never booted.
+// 3. Smoke test: a throwaway full clone of staging (VM 9198) is booted and checked
+//    over SSH by ci/verify-arm64-pios-template.sh — Pi OS userland, swapped kernel
+//    running, Pi apt sources present, cloud-init done, network + DNS up,
+//    /boot/firmware mounted.
+// 4. Only if the smoke test passes: swap (destroy old 9003, full clone staging ->
+//    9003, template, destroy staging). The old template is untouched until then.
 //
-// Shares the ci-vm-arm64 lock (and IP 192.168.9.252, CI VLAN 9) with the other arm64 jobs.
+// Site values come from Jenkins global environment variables, never from this
+// public file: PVE_API_URL, PVE_NODE, CI_BUILDER_HOST, CI_ARM64_TEMPLATE_IP,
+// CI_GATEWAY. The API token is the credential 'pve-ci-token' (a file).
+//
+// Shares the ci-vm-arm64 lock (and the template's fixed IP) with the other arm64 jobs.
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the token credential lives on the trusted controller
 
     options {
         // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
@@ -39,77 +49,67 @@ pipeline {
     }
 
     environment {
-        PVE_HOST     = "192.168.0.200"
-        BUILDER      = "192.168.9.248"
-        VM_IP        = "192.168.9.252"
-        SMOKE_ID     = "9198"
-        INCOMING     = "/var/lib/vz/images/pios-ci-incoming.qcow2"
+        PVE_CA       = '/etc/ssl/pve-ci/pve-root-ca.pem'
         SSH_OPTS     = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        IMAGE        = "pios-ci.qcow2"
+        TEMPLATE_ID  = "9003"
+        STAGING_ID   = "9103"
+        SHELL_ID     = "9041"
+        SMOKE_ID     = "9198"
     }
 
     stages {
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_ARM64_TEMPLATE_IP CI_GATEWAY; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api + publish-template.sh live only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
         stage('Build disk on builder') {
             steps {
                 sh '''
                     PUBKEY="$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)"
-                    ssh $SSH_OPTS root@$BUILDER "JENKINS_PUBKEY='$PUBKEY' bash -s" < ci/build-pios-disk.sh
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' bash -s" < ci/build-pios-disk.sh
                 '''
             }
         }
 
-        stage('Pi OS template (VM 9003)') {
-            stages {
-                stage('Import on PVE (qm only)') {
-                    steps {
-                        sh '''
-                            ssh $SSH_OPTS root@$BUILDER 'cat /srv/ci-build/out/pios-ci.qcow2' \
-                                | ssh $SSH_OPTS root@$PVE_HOST "cat > $INCOMING"
-                            eval "$(ssh $SSH_OPTS root@$BUILDER 'cat /srv/ci-build/out/pios-ci.env')"
-                            DESC="Pi OS CI template: $PIOS_VERSION ($PIOS_IMAGE), boot kernel $BOOT_KERNEL (Debian cloud, swapped boot layer)"
-                            ssh $SSH_OPTS root@$PVE_HOST "DISK_FILE=$INCOMING PIOS_DESC='$DESC' bash -s" < ci/setup-arm64-pios-template.sh
-                        '''
-                    }
-                }
+        stage('Fetch disk') {
+            // Stream the finished qcow2 over ssh into the workspace. The token stays on
+            // this controller; the builder never sees it. The file is removed in post{}.
+            steps {
+                sh '''
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/pios-ci.qcow2' > "$IMAGE.part"
+                    mv "$IMAGE.part" "$IMAGE"
+                    ls -l "$IMAGE"
+                '''
+            }
+        }
 
-                stage('Smoke-boot a clone') {
-                    steps {
-                        sh '''
-                            ssh $SSH_OPTS root@$PVE_HOST "qm stop $SMOKE_ID 2>/dev/null; qm destroy $SMOKE_ID --purge 1 2>/dev/null; qm clone 9003 $SMOKE_ID --name pios-smoke --full 1 && qm start $SMOKE_ID"
-                            echo "Waiting for SSH on $VM_IP (full arm64 emulation — first boot is slow)..."
-                            for i in $(seq 1 90); do
-                                ssh $SSH_OPTS root@$VM_IP true 2>/dev/null && { echo "SSH up after ~$((i*10))s"; break; }
-                                [ "$i" -eq 90 ] && { echo "ERROR: no SSH after 15 min"; exit 1; }
-                                sleep 10
-                            done
-                            ssh $SSH_OPTS root@$VM_IP bash -s << 'ENDSSH'
-set -euo pipefail
-fail() { echo "SMOKE FAIL: $*"; exit 1; }
-. /etc/os-release
-echo "OS:      $PRETTY_NAME / $(head -1 /etc/rpi-issue)"
-[ -f /etc/rpi-issue ] || fail "not a Raspberry Pi OS userland"
-KV_EXPECTED="$(cat /boot/firmware/ci-boot/KERNEL_VERSION)"
-echo "Kernel:  $(uname -r) (expected $KV_EXPECTED)"
-[ "$(uname -r)" = "$KV_EXPECTED" ] || fail "unexpected running kernel"
-grep -rqs archive.raspberrypi.com /etc/apt/sources.list /etc/apt/sources.list.d/ || fail "Pi apt source missing"
-findmnt /boot/firmware >/dev/null || fail "/boot/firmware not mounted"
-cloud-init status --wait >/dev/null || [ $? -eq 2 ] || fail "cloud-init failed: $(cloud-init status --long)"
-ip route show default | grep 'via 192.168.9.1' >/dev/null || fail "no default route"
-getent hosts deb.debian.org >/dev/null || fail "no DNS"
-apt-get -qq update || fail "apt update failed"
-echo "Network: $(ip -br addr | grep -v '^lo' | tr -s ' ')"
-echo "Failed units (informational): $(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\\n' ' ')"
-echo "SMOKE OK"
-ENDSSH
-                        '''
-                    }
-                }
-
-                stage('Convert to template') {
-                    steps {
-                        sh '''
-                            ssh $SSH_OPTS root@$PVE_HOST "qm stop $SMOKE_ID; qm destroy $SMOKE_ID --purge 1; qm template 9003"
-                        '''
-                    }
+        stage('Publish template 9003 (pve-api)') {
+            steps {
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        eval "$(ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/pios-ci.env')"
+                        DESC="Pi OS CI template: $PIOS_VERSION ($PIOS_IMAGE), boot kernel $BOOT_KERNEL (Debian cloud, swapped boot layer)"
+                        bash tools/proxmox-ci/pve-api/publish-template.sh "$IMAGE" "$TEMPLATE_ID" "$STAGING_ID" \
+                            --from-shell "$SHELL_ID" --smoke-vmid "$SMOKE_ID" \
+                            --set name=arm64-pios-restore-ci \
+                            --set boot=order=scsi0 \
+                            --set "scsi1=ci:4,format=raw" \
+                            --set "description=$DESC" \
+                            --verify-cmd "VM_IP=$CI_ARM64_TEMPLATE_IP GATEWAY=$CI_GATEWAY bash $PWD/ci/verify-arm64-pios-template.sh"
+                    '''
                 }
             }
         }
@@ -118,14 +118,15 @@ ENDSSH
     post {
         always {
             sh '''
-                ssh $SSH_OPTS root@$PVE_HOST "qm stop $SMOKE_ID 2>/dev/null; qm destroy $SMOKE_ID --purge 1 2>/dev/null; rm -f $INCOMING" || true
+                rm -f "$IMAGE" "$IMAGE.part"
+                ssh $SSH_OPTS root@$CI_BUILDER_HOST 'rm -f /srv/ci-build/out/pios-ci.qcow2 /srv/ci-build/out/pios-ci.env' || true
             '''
         }
         success {
             echo "Pi OS arm64 template 9003 rebuilt and smoke-tested."
         }
         failure {
-            echo "Pi OS arm64 template refresh FAILED — VM 9003 was NOT converted to a template."
+            echo "Pi OS arm64 template refresh FAILED — the old template 9003 is untouched unless the log says 'already destroyed' (then rebuild before other arm64 CI jobs run)."
         }
     }
 }

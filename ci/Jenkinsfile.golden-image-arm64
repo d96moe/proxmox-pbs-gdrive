@@ -5,8 +5,12 @@
 //    Lite + official PVE + pipbs PBS + backup tools + this repo, generalized,
 //    leak-gated (ci/golden-leak-gate.sh).
 // 2. Derive a QEMU-bootable TEST copy (ci/build-pios-disk.sh with BASE_IMG,
-//    boot layer swapped, CI seed) and import it as template 9004. The golden
-//    image itself is never modified.
+//    boot layer swapped, CI seed) and import it as template 9004 through the
+//    least-privilege PVE API token (publish-template.sh --no-boot from the private
+//    CI tooling repo, checked out into tools/proxmox-ci; no ssh to the PVE host).
+//    The golden image itself is never modified.
+//    Site values are Jenkins global environment variables: PVE_API_URL, PVE_NODE,
+//    CI_BUILDER_HOST. The API token is the credential 'pve-ci-token' (a file).
 // 3. Run the full arm64 DR on it: proxmox-ci-dr-arm64 with TEMPLATE_ID=9004.
 //    restore-1 must configure the node and skip the installs; restore-2/3 and
 //    every Scenario B / pairing spec must pass.
@@ -18,7 +22,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the PVE API token credential lives on the trusted controller
 
     options {
         disableConcurrentBuilds()
@@ -32,41 +36,70 @@ pipeline {
     }
 
     environment {
-        PVE_HOST     = "192.168.0.200"
-        BUILDER      = "192.168.9.248"
-        GOLDEN_TPL   = "9004"
-        SRC          = "/srv/ci-build/golden-src"
-        INCOMING     = "/var/lib/vz/images/golden-test-incoming.qcow2"
-        SSH_OPTS     = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        PVE_CA         = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        GOLDEN_TPL     = "9004"
+        GOLDEN_STAGING = "9104"
+        SHELL_ID       = "9041"
+        IMAGE          = "golden-test.qcow2"
+        SRC            = "/srv/ci-build/golden-src"
+        SSH_OPTS       = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
     }
 
     stages {
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api + publish-template.sh live only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
         stage('Build golden image on builder') {
             steps {
                 sh '''
                     COMMIT="$(git rev-parse HEAD)"
-                    ssh $SSH_OPTS root@$BUILDER "rm -rf $SRC && mkdir -p $SRC"
-                    git archive HEAD | ssh $SSH_OPTS root@$BUILDER "tar -x -C $SRC"
-                    ssh $SSH_OPTS root@$BUILDER "SRC_DIR=$SRC GOLDEN_COMMIT=$COMMIT bash $SRC/ci/build-golden-image.sh"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "rm -rf $SRC && mkdir -p $SRC"
+                    git archive HEAD | ssh $SSH_OPTS root@$CI_BUILDER_HOST "tar -x -C $SRC"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "SRC_DIR=$SRC GOLDEN_COMMIT=$COMMIT bash $SRC/ci/build-golden-image.sh"
                 '''
             }
         }
 
         stage('Test template from the image (VM 9004)') {
+            // The test copy is imported through the PVE API token only and NEVER booted (publish-template.sh
+            // --no-boot): the DR job boots clones of it. The token stays on this controller.
             steps {
                 sh '''
                     PUBKEY="$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)"
-                    ssh $SSH_OPTS root@$BUILDER "JENKINS_PUBKEY='$PUBKEY' BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=$GOLDEN_TPL bash $SRC/ci/build-pios-disk.sh"
-                    ssh $SSH_OPTS root@$BUILDER 'cat /srv/ci-build/out/golden-test.qcow2' \
-                        | ssh $SSH_OPTS root@$PVE_HOST "cat > $INCOMING"
-                    ssh $SSH_OPTS root@$BUILDER 'rm -f /srv/ci-build/out/golden-test.qcow2 /srv/ci-build/out/golden-test.env'
-                    eval "$(ssh $SSH_OPTS root@$BUILDER 'cat /srv/ci-build/out/golden/golden.env')"
-                    # Jenkins sh is /bin/sh (dash): no ${VAR:0:7} — run #2 died on "Bad substitution"
-                    SHORT="$(echo "$GOLDEN_COMMIT" | cut -c1-7)"
-                    DESC="Golden image TEST copy: PVE $PVE_VERSION + PBS $PBS_VERSION on $PIOS_VERSION, commit $SHORT (boot layer swapped for QEMU)"
-                    ssh $SSH_OPTS root@$PVE_HOST "DISK_FILE=$INCOMING TEMPLATE_ID=$GOLDEN_TPL TEMPLATE_NAME=arm64-golden-test PIOS_DESC='$DESC' bash -s" < ci/setup-arm64-pios-template.sh
-                    ssh $SSH_OPTS root@$PVE_HOST "qm template $GOLDEN_TPL"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=$GOLDEN_TPL bash $SRC/ci/build-pios-disk.sh"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/golden-test.qcow2' > "$IMAGE.part"
+                    mv "$IMAGE.part" "$IMAGE"
+                    ls -l "$IMAGE"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST 'rm -f /srv/ci-build/out/golden-test.qcow2 /srv/ci-build/out/golden-test.env'
                 '''
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        eval "$(ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/golden/golden.env')"
+                        # Jenkins sh is /bin/sh (dash): no ${VAR:0:7} — run #2 died on "Bad substitution"
+                        SHORT="$(echo "$GOLDEN_COMMIT" | cut -c1-7)"
+                        DESC="Golden image TEST copy: PVE $PVE_VERSION + PBS $PBS_VERSION on $PIOS_VERSION, commit $SHORT (boot layer swapped for QEMU)"
+                        bash tools/proxmox-ci/pve-api/publish-template.sh "$IMAGE" "$GOLDEN_TPL" "$GOLDEN_STAGING" \
+                            --from-shell "$SHELL_ID" --no-boot \
+                            --set name=arm64-golden-test \
+                            --set boot=order=scsi0 \
+                            --set "scsi1=ci:4,format=raw" \
+                            --set "description=$DESC"
+                        rm -f "$IMAGE"   # free the workspace before the multi-hour DR stage
+                    '''
+                }
             }
         }
 
@@ -91,9 +124,9 @@ pipeline {
             steps {
                 // CI-only rclone.conf (separate CI Google account), piped over ssh stdin
                 withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF')]) {
-                    sh 'ssh $SSH_OPTS root@$BUILDER "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" < "$CI_RCLONE_CONF"'
+                    sh 'ssh $SSH_OPTS root@$CI_BUILDER_HOST "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" < "$CI_RCLONE_CONF"'
                 }
-                sh 'ssh $SSH_OPTS root@$BUILDER "bash $SRC/ci/publish-golden-image.sh"'
+                sh 'ssh $SSH_OPTS root@$CI_BUILDER_HOST "bash $SRC/ci/publish-golden-image.sh"'
             }
         }
     }
@@ -102,8 +135,8 @@ pipeline {
         always {
             // the GDrive token never stays on the builder
             sh '''
-                ssh $SSH_OPTS root@$BUILDER 'rm -f /root/.config/rclone/rclone.conf' || true
-                ssh $SSH_OPTS root@$PVE_HOST "rm -f $INCOMING" || true
+                ssh $SSH_OPTS root@$CI_BUILDER_HOST 'rm -f /root/.config/rclone/rclone.conf' || true
+                rm -f "$IMAGE" "$IMAGE.part"
             '''
         }
         success {
