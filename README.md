@@ -700,4 +700,6 @@ The PBS fingerprint or token in config.env doesn't match the restored PBS instan
 
 Jenkins pipelines verify both scenarios end-to-end automatically. Scenario A (install + backup) runs nightly; Scenario B (DR restore) runs weekly on Sundays. ShellSpec integration tests verify the end state after each run.
 
+The CI jobs that clone test VMs use the Proxmox VE API with a least-privilege token (via `pve-api`), not root SSH to the PVE host. Test VMs have fixed IDs (9150 for x86, 9160 for arm64) and site values (API URL, node, builder and CI VM addresses, gateway) come from Jenkins global environment variables, not from this repository.
+
 See [ci/README.md](ci/README.md) for pipeline setup, Jenkins job configuration, and test details.

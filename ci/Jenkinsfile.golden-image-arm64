@@ -10,7 +10,7 @@
 //    CI tooling repo, checked out into tools/proxmox-ci; no ssh to the PVE host).
 //    The golden image itself is never modified.
 //    Site values are Jenkins global environment variables: PVE_API_URL, PVE_NODE,
-//    CI_BUILDER_HOST. The API token is the credential 'pve-ci-token' (a file).
+//    CI_BUILDER_HOST, CI_ARM64_TEMPLATE_IP, CI_GATEWAY. The API token is the credential 'pve-ci-token' (a file).
 // 3. Run the full arm64 DR on it: proxmox-ci-dr-arm64 with TEMPLATE_ID=9004.
 //    restore-1 must configure the node and skip the installs; restore-2/3 and
 //    every Scenario B / pairing spec must pass.
@@ -49,7 +49,7 @@ pipeline {
         stage('Preflight + tooling') {
             steps {
                 sh '''
-                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST; do
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_ARM64_TEMPLATE_IP CI_GATEWAY; do
                         eval "val=\\${$v:-}"
                         [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
                     done
@@ -78,7 +78,7 @@ pipeline {
             steps {
                 sh '''
                     PUBKEY="$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)"
-                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=$GOLDEN_TPL bash $SRC/ci/build-pios-disk.sh"
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' VM_IP=$CI_ARM64_TEMPLATE_IP GATEWAY=$CI_GATEWAY BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=$GOLDEN_TPL bash $SRC/ci/build-pios-disk.sh"
                     ssh $SSH_OPTS root@$CI_BUILDER_HOST 'cat /srv/ci-build/out/golden-test.qcow2' > "$IMAGE.part"
                     mv "$IMAGE.part" "$IMAGE"
                     ls -l "$IMAGE"

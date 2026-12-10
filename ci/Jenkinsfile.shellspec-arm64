@@ -11,7 +11,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the PVE API token credential lives on the trusted controller
 
     options {
         // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
@@ -40,9 +40,13 @@ pipeline {
     }
 
     environment {
-        VM_ID         = "9${String.format('%02d', (env.BUILD_NUMBER.toInteger() % 100) + 50)}"
-        VM_IP         = "192.168.9.252"
-        PVE_HOST      = "192.168.0.200"
+        // Fixed VMID per lock (x86 jobs 9150, arm64 jobs 9160): the lock serialises the jobs, and a
+        // stale leftover is healed by ci/pve-vm-guard.sh before the clone.
+        VM_ID         = "9160"
+        VM_NAME       = "restore-ci-arm64"
+        TEMPLATE_ID   = "${params.TEMPLATE_ID}"
+        PVE_CA        = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        VM_IP         = "${env.CI_ARM64_TEMPLATE_IP}"
         SSH_OPTS      = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
         SCRIPTS_DIR   = "/opt/proxmox-restore"
         GDRIVE_REPO   = "rclone:gdrive:bu/ci-restore-test-arm64"
@@ -50,6 +54,21 @@ pipeline {
     }
 
     stages {
+
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_ARM64_TEMPLATE_IP CI_GATEWAY; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api lives only in the private CI tooling repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
 
         stage('Run') {
             stages {
@@ -62,18 +81,25 @@ pipeline {
                     }
                 }
                 echo "Cloning arm64 template ${params.TEMPLATE_ID} -> VM ${VM_ID} (${env.BUILD_TAG})"
-                sh """
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "qm clone ${params.TEMPLATE_ID} ${VM_ID} --name restore-ci-arm64 --full 1"
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "qm resize ${VM_ID} scsi0 32G"
-                """
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        bash ci/pve-vm-guard.sh heal "$VM_ID" "$VM_NAME"
+                        "$PVE_API_BIN" clone "$TEMPLATE_ID" "$VM_ID" --name "$VM_NAME" --full
+                        "$PVE_API_BIN" resize "$VM_ID" scsi0 32G
+                    '''
+                }
             }
         }
 
         stage('Start VM + wait for SSH') {
             steps {
-                sh "ssh ${SSH_OPTS} root@${PVE_HOST} 'qm start ${VM_ID}'"
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        "$PVE_API_BIN" start "$VM_ID"
+                    '''
+                }
                 echo "Waiting for SSH at ${VM_IP} (vanilla Debian — max 300s)..."
                 sh """
                     for i in \$(seq 1 60); do
@@ -144,7 +170,7 @@ ENDSSH
                     ssh ${SSH_OPTS} root@${VM_IP} bash -s << 'ENDSSH' || true
 set -euo pipefail
 cd ${SCRIPTS_DIR}
-cp ci/config_ci_arm64.env config.env
+{ echo "export CI_ARM64_TEMPLATE_IP=${VM_IP}"; echo "export CI_GATEWAY=${env.CI_GATEWAY}"; cat ci/config_ci_arm64.env; } > config.env
 CI=true PVE_ARM64_SOURCE=${params.PVE_ARM64_SOURCE} ROOT_PASSWORD="ci-arm64-root" bash restore-1-install.sh
 ENDSSH
                 """
@@ -462,12 +488,13 @@ ENDSSH
                 }
             }
 
-            sh """
-                ssh ${SSH_OPTS} root@${PVE_HOST} \
-                    "qm stop ${VM_ID} 2>/dev/null || true; sleep 5; qm destroy ${VM_ID} --purge 1" \
-                    || true
-            """
-            echo "VM ${VM_ID} destroyed"
+            // Destroy the cloned VM via the PVE API (never fails the build; same name/template guard as the heal step)
+            withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                sh '''
+                    export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                    bash ci/pve-vm-guard.sh cleanup "$VM_ID" "$VM_NAME" || true
+                '''
+            }
         }
         success {
             echo "ShellSpec arm64 pipeline PASSED — Scenario A verified on aarch64"

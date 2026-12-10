@@ -186,18 +186,20 @@ The Jenkinsfiles and setup scripts contain IPs specific to this setup. Change th
 
 | Variable | Where | Default (this repo) | What to set |
 |---|---|---|---|
-| `PVE_HOST` | All Jenkinsfiles (top) | (your IP) | Your PVE host IP |
-| `VM_IP` | x86 Jenkinsfiles (top) | (your IP) | Free IP for the x86 CI VM |
-| `VM_IP` | arm64 Jenkinsfiles (top) | (your IP) | Free IP for the arm64 CI VM |
+| `VM_IP` | x86 / arm64 consumer Jenkinsfiles | taken from `CI_X86_TEMPLATE_IP` / `CI_ARM64_TEMPLATE_IP` | No literal IP in the repo |
+| `PVE_API_URL`, `PVE_NODE` | Jenkins global environment | (set in Jenkins, not in the repo) | PVE API endpoint + node name for `pve-api` |
+| `CI_BUILDER_HOST` | Jenkins global environment (template-refresh jobs, `ci/Jenkinsfile.arm64-deps`, golden-image job) | (set in Jenkins, not in the repo) | The CI builder VM |
 | `CI_X86_TEMPLATE_IP` / `CI_GATEWAY` | Jenkins global environment (read by `ci/Jenkinsfile.template-refresh`, passed to `ci/build-x86-image.sh` as `VM_IP` / `GATEWAY`) | (set in Jenkins, not in the repo) | Same IP + your gateway |
-| `CI_ARM64_TEMPLATE_IP` / `CI_GATEWAY` | Jenkins global environment (read by `ci/Jenkinsfile.template-refresh-arm64` and `ci/Jenkinsfile.template-refresh-arm64-pios`, which pass them to the template's cloud-init `ipconfig0` and `ci/verify-arm64-pios-template.sh`) | (set in Jenkins, not in the repo) | Free IP for the arm64 CI VM + your gateway |
+| `CI_ARM64_TEMPLATE_IP` / `CI_GATEWAY` | Jenkins global environment (read by `ci/Jenkinsfile.template-refresh-arm64`, `ci/Jenkinsfile.template-refresh-arm64-pios` and `ci/Jenkinsfile.golden-image-arm64`, which pass them to the template's cloud-init `ipconfig0`, `ci/verify-arm64-pios-template.sh` and `ci/build-pios-disk.sh` as `VM_IP` / `GATEWAY`; `ci/build-pios-disk.sh` and `ci/config_ci_arm64.env` have no IP defaults and fail when the values are missing) | (set in Jenkins, not in the repo) | Free IP for the arm64 CI VM + your gateway |
+
+**Consumer jobs use the PVE API, not root SSH.** The six jobs that clone a test VM (`ci/Jenkinsfile.shellspec`, `shellspec-dr`, `dr-test`, `restore-test` on x86; `shellspec-arm64`, `shellspec-dr-arm64` on arm64) run on the `built-in` agent and drive the PVE host only through `pve-api` (clone `--full`, resize, start, stop, destroy) with the least-privilege token credential `pve-ci-token`. `pve-api` comes from the private CI tooling repo, checked out into `tools/proxmox-ci`. Everything else (installing PVE/PBS, `pct`, `pvesh`, restic) runs over ssh **inside the cloned CI VM**, which is a nested PVE. Test VMs have a **fixed VMID per lock**: **9150** for the x86 jobs (lock `ci-vm-x86`) and **9160** for the arm64 jobs (lock `ci-vm-arm64`), clear of the template staging IDs 9101-9104. Before cloning, `ci/pve-vm-guard.sh heal` destroys a stale VM left on that ID by an aborted run, but only if it is not a template and has the expected name (`restore-ci` / `restore-ci-arm64`); otherwise the build fails. `post { always }` runs the same guard in `cleanup` mode, which tolerates an absent VM and never fails the build. Required Jenkins global environment variables: `PVE_API_URL`, `PVE_NODE`, and `CI_X86_TEMPLATE_IP` or `CI_ARM64_TEMPLATE_IP` (arm64 jobs also `CI_GATEWAY`); each job checks them in a preflight stage.
 
 The test VMs are **created by Jenkins** from these templates at the start of each build and destroyed afterwards. No persistent test node to maintain.
 
 **Network.** Consider putting CI guests (test VMs, builder, Jenkins) on an isolated network, so a broken or hostile build cannot reach the rest of your LAN. Adapt the bridge and IPs in the setup scripts and Jenkinsfiles to your environment. Templates and the builder are created with `cpuunits 50`, so CI yields CPU to other guests under contention.
 
 **Jenkins credentials** (configure in Jenkins → Manage Credentials):
-- One SSH key pair is used for everything — SSHing into the PVE host to run `qm` commands, and SSHing into the cloned test VMs. `ci/Jenkinsfile.template-refresh-arm64` sets the public key as the template's cloud-init `sshkeys` through the API (the arm64 template never boots during its own build, so cloud-init gets a genuine first run on every clone). `ci/build-x86-image.sh` and `ci/verify-x86-template.sh` instead bake the key into a real `/root/.ssh/authorized_keys` file directly, after installing proxmox-ve — cloud-init's own key injection is unreliable there (pve-cluster turns that path into a symlink into `/etc/pve`, which is never mounted on these single-node clones, so a cloud-init-injected key silently stops working; see the commit history around 2026-08-24 for the full chain of x86 template network/auth fixes if this needs revisiting).
+- One SSH key pair is used for everything — SSHing into the CI builder and the cloned test VMs (the PVE host itself is driven through the API token, not ssh). `ci/Jenkinsfile.template-refresh-arm64` sets the public key as the template's cloud-init `sshkeys` through the API (the arm64 template never boots during its own build, so cloud-init gets a genuine first run on every clone). `ci/build-x86-image.sh` and `ci/verify-x86-template.sh` instead bake the key into a real `/root/.ssh/authorized_keys` file directly, after installing proxmox-ve — cloud-init's own key injection is unreliable there (pve-cluster turns that path into a symlink into `/etc/pve`, which is never mounted on these single-node clones, so a cloud-init-injected key silently stops working; see the commit history around 2026-08-24 for the full chain of x86 template network/auth fixes if this needs revisiting).
 
   **Step 1** — Generate the key on the Jenkins host (where Jenkins runs):
   ```bash
@@ -251,7 +253,7 @@ Each machine has one role. Keep it that way:
 |---|---|---|
 | **Jenkins** | Orchestration only: runs the pipelines and streams artifacts between machines | Dev tooling or image work on the Jenkins host itself |
 | **CI builder VM** (VM 9020, `ci-builder`) | All disk-image work: downloading OS images, loop-mounting, swapping boot layers, writing seed files, arm64 `qemu-user` chroots | — (it is disposable, so any tool may be installed here) |
-| **PVE host** | `qm` operations only: import a finished disk, clone, start, stop, template, destroy. Test and debug VMs are fine | Loop-mounting or modifying images, running build scripts by hand, installing packages |
+| **PVE host** | VM operations through the PVE API token only (`pve-api`): import a finished disk, clone, start, stop, template, destroy. Test and debug VMs are fine | Loop-mounting or modifying images, running build scripts by hand, installing packages |
 
 The builder is **persistent and always on** (`onboot=1`), so using it is just an `ssh`. It is also **disposable**: nothing on it is precious, and it can be destroyed and recreated at any time:
 

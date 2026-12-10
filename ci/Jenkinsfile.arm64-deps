@@ -32,7 +32,7 @@ pipeline {
     }
 
     environment {
-        BUILDER  = "192.168.9.248"
+        BUILDER  = "${env.CI_BUILDER_HOST}"
         L2_DIR   = "/srv/ci-build/l2"
         SSH_OPTS = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
     }
@@ -41,6 +41,7 @@ pipeline {
         stage('L2 arm64 dependency check') {
             steps {
                 sh '''
+                    [ -n "$BUILDER" ] && [ "$BUILDER" != null ] || { echo "ERROR: Jenkins global environment variable CI_BUILDER_HOST is not set"; exit 1; }
                     ssh $SSH_OPTS root@$BUILDER "rm -rf --one-file-system $L2_DIR && mkdir -p $L2_DIR/lib $L2_DIR/ci"
                     ssh $SSH_OPTS root@$BUILDER "cat > $L2_DIR/lib/arm64-repos.sh" < lib/arm64-repos.sh
                     ssh $SSH_OPTS root@$BUILDER "cat > $L2_DIR/ci/check-arm64-deps.sh" < ci/check-arm64-deps.sh

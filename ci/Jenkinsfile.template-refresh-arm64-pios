@@ -78,7 +78,7 @@ pipeline {
             steps {
                 sh '''
                     PUBKEY="$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)"
-                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' bash -s" < ci/build-pios-disk.sh
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST "JENKINS_PUBKEY='$PUBKEY' VM_IP=$CI_ARM64_TEMPLATE_IP GATEWAY=$CI_GATEWAY bash -s" < ci/build-pios-disk.sh
                 '''
             }
         }

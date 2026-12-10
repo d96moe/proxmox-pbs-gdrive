@@ -22,11 +22,12 @@
 # Kernel source: the Debian trixie genericcloud arm64 image — the same kernel
 # the Debian-based template 9002 runs PVE/PBS/LXC on today.
 #
-#   JENKINS_PUBKEY="ssh-ed25519 ..." bash ci/build-pios-disk.sh
+#   JENKINS_PUBKEY="ssh-ed25519 ..." VM_IP=<arm64 template ip> GATEWAY=<gateway> bash ci/build-pios-disk.sh
+#   (VM_IP and GATEWAY have no defaults: Jenkins passes CI_ARM64_TEMPLATE_IP / CI_GATEWAY)
 #
 # Golden-image test disk (ci/Jenkinsfile.golden-image-arm64): the same boot-layer
 # swap + CI seed on a COPY of the golden image instead of stock Pi OS:
-#   BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=9004
+#   VM_IP=... GATEWAY=... BASE_IMG=/srv/ci-build/out/golden/golden.img SKIP_PREP=1 OUT_NAME=golden-test TEMPLATE_ID=9004
 #   (SKIP_PREP: the image is already upgraded and has its packages; the published
 #    golden image itself is never modified — only this test copy is.)
 # =============================================================================
@@ -35,8 +36,8 @@ set -euo pipefail
 
 : "${JENKINS_PUBKEY:?JENKINS_PUBKEY must be set (pubkey the CI VMs accept)}"
 TEMPLATE_ID="${TEMPLATE_ID:-9003}"
-VM_IP="${VM_IP:-192.168.9.252}"
-GATEWAY="${GATEWAY:-192.168.9.1}"
+: "${VM_IP:?VM_IP must be set (the arm64 CI template IP; Jenkins: CI_ARM64_TEMPLATE_IP)}"
+: "${GATEWAY:?GATEWAY must be set (the CI network gateway; Jenkins: CI_GATEWAY)}"
 NAMESERVER="${NAMESERVER:-8.8.8.8}"
 DISK_SIZE_GB="${DISK_SIZE_GB:-32}"
 DEBIAN_CODENAME="trixie"
