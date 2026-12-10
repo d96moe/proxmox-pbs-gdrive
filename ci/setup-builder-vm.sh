@@ -4,7 +4,7 @@
 #
 # The builder is where all disk-image work happens (downloading OS images,
 # loop-mounting, GRUB, seed files, arm64 qemu-user chroots). The PVE host
-# itself only runs `qm` operations (import/clone/start/template) on the
+# itself only runs VM operations (import/clone/start/template) on the
 # finished artifacts — no image surgery on the hypervisor.
 #
 # Persistent and always on (onboot=1): it is created ONCE by this script and
@@ -12,74 +12,157 @@
 # the sense that it can be destroyed and recreated from this script + the
 # provisioning script at any time — nothing on it is precious.
 #
-# Runs on the PVE host; only qm operations on an already-present Debian cloud
-# image (the same one template 9001 uses). Refuses to overwrite an existing VM
-# unless FORCE=1.
+# Runs on the trusted Jenkins controller (or any host that holds the PVE API
+# token file) and talks to PVE ONLY through the least-privilege `pve-api`
+# client (curl + jq) — never as root on the PVE host. The Debian 13 (trixie)
+# genericcloud image is downloaded here, verified against SHA512SUMS, uploaded
+# as an import volume on storage `ci`, imported into the new VM and the import
+# volume deleted again (also on any failure, via the exit trap).
 #
-#   bash ci/setup-builder-vm.sh            # create
-#   FORCE=1 bash ci/setup-builder-vm.sh    # destroy + recreate
+# Refuses to overwrite an existing VM unless FORCE=1.
+#
+# Environment:
+#   PVE_API_URL, PVE_NODE, PVE_TOKEN_FILE   required (pve-api)
+#   PVE_CA                                  CA file for pve-api (required by it)
+#   PVE_API_BIN       pve-api path; default tools/proxmox-ci/pve-api/pve-api
+#                     relative to the repo root
+#   VM_IP, GATEWAY    required, no defaults (/24 is assumed)
+#   VM_ID             default 9020
+#   NAMESERVER        default 8.8.8.8
+#   JENKINS_PUBKEY_FILE  default /var/lib/jenkins/.ssh/id_ed25519.pub
+#   EXTRA_PUBKEYS     optional extra pubkeys (one per line), e.g. a workstation
+#   FORCE=1           stop + destroy an existing VM, then recreate it
+#
+#   VM_IP=... GATEWAY=... bash ci/setup-builder-vm.sh
+#   FORCE=1 VM_IP=... GATEWAY=... bash ci/setup-builder-vm.sh
 # Then provision from a machine that can SSH to it:
-#   ssh root@<BUILDER_IP> bash -s < ci/provision-builder.sh
+#   ssh root@<VM_IP> bash -s < ci/provision-builder.sh
+#
+# Rebuilding the builder: the builder cannot rebuild itself while it runs jobs
+# (and FORCE=1 on VM 9020 kills whatever is running on it). The self-rebuild is
+# a manual procedure:
+#   1. create a staging builder: VM_ID=9021 with a free test IP,
+#   2. provision it (ssh root@<test-ip> bash -s < ci/provision-builder.sh)
+#      and check it, then destroy it again, or
+#   3. in a quiet window (no jobs running) FORCE-recreate 9020 and provision it.
 # =============================================================================
 
 set -euo pipefail
 
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+API="${PVE_API_BIN:-${REPO_ROOT}/tools/proxmox-ci/pve-api/pve-api}"
+
 VM_ID="${VM_ID:-9020}"
 VM_NAME="ci-builder"
-VM_IP="${VM_IP:-192.168.9.248}"
-GATEWAY="${GATEWAY:-192.168.9.1}"
+VM_IP="${VM_IP:-}"
+GATEWAY="${GATEWAY:-}"
 NAMESERVER="${NAMESERVER:-8.8.8.8}"   # same as the other CI VMs
-STORAGE="local-lvm"
-BASE_IMAGE="/var/lib/vz/template/iso/debian-13-genericcloud-amd64.qcow2"
+STORAGE="ci"                          # the only storage the API token may allocate on
 DISK_SIZE="60G"
+JENKINS_PUBKEY_FILE="${JENKINS_PUBKEY_FILE:-/var/lib/jenkins/.ssh/id_ed25519.pub}"
 # Extra pubkeys (one per line) besides Jenkins', e.g. a developer workstation
 EXTRA_PUBKEYS="${EXTRA_PUBKEYS:-}"
+IMAGE_BASE="https://cloud.debian.org/images/cloud/trixie/latest"
+IMAGE_FILENAME="debian-13-genericcloud-amd64.qcow2"
 
-[ -f "${BASE_IMAGE}" ] || { echo "ERROR: ${BASE_IMAGE} missing (template 9001's refresh job downloads it)"; exit 1; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+step() { echo "== $*"; }
 
-if qm status "${VM_ID}" &>/dev/null; then
+[[ ${VM_ID} =~ ^[0-9]+$ ]] || die "VM_ID must be numeric"
+[ -n "${PVE_NODE:-}" ] || die "PVE_NODE is required"
+[ -n "${VM_IP}" ] || die "VM_IP is required (free IP for the builder)"
+[ -n "${GATEWAY}" ] || die "GATEWAY is required"
+[ -x "${API}" ] || die "pve-api not found/executable: ${API} (set PVE_API_BIN)"
+[ -r "${JENKINS_PUBKEY_FILE}" ] || die "Jenkins pubkey file not readable: ${JENKINS_PUBKEY_FILE}"
+for c in curl jq sha512sum; do command -v "$c" >/dev/null 2>&1 || die "$c is required"; done
+
+IMPORT_NAME="builder-${VM_ID}.qcow2"
+IMPORT_SRC="${STORAGE}:import/${IMPORT_NAME}"
+# '/' in a volid must be %2F in a URL path
+IMPORT_PATH="/nodes/${PVE_NODE}/storage/${STORAGE}/content/${STORAGE}:import%2F${IMPORT_NAME}"
+WORKDIR=$(mktemp -d)
+
+delete_import() { "${API}" raw DELETE "${IMPORT_PATH}" >/dev/null 2>&1 || true; }
+
+# shellcheck disable=SC2317  # invoked via trap
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    delete_import
+    rm -rf "${WORKDIR}"
+    exit "${rc}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+step "1. existing VM ${VM_ID}?"
+rc=0
+"${API}" exists "${VM_ID}" >/dev/null 2>&1 || rc=$?
+case ${rc} in
+0)
     if [ "${FORCE:-0}" != "1" ]; then
         echo "VM ${VM_ID} already exists — nothing to do (FORCE=1 to recreate)."
         exit 0
     fi
-    qm stop "${VM_ID}" 2>/dev/null || true
-    sleep 3
-    qm destroy "${VM_ID}" --purge 1
-fi
+    echo "FORCE=1: destroying existing VM ${VM_ID}"
+    "${API}" stop "${VM_ID}" 2>/dev/null || true
+    "${API}" wait-stopped "${VM_ID}" 120
+    "${API}" set "${VM_ID}" protection=0 >/dev/null 2>&1 || true
+    "${API}" destroy "${VM_ID}"
+    ;;
+1) ;;
+*) die "cannot tell whether VM ${VM_ID} exists (pve-api exists exit ${rc})" ;;
+esac
 
-JENKINS_PUBKEY=$(qm config 9001 | grep sshkeys | sed 's/sshkeys: //' \
-    | python3 -c "import sys,urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))")
-[ -z "${JENKINS_PUBKEY}" ] && { echo "ERROR: cannot extract Jenkins pubkey from template 9001"; exit 1; }
-KEYFILE=$(mktemp)
-trap 'rm -f "${KEYFILE}"' EXIT
-{ echo "${JENKINS_PUBKEY}"; [ -n "${EXTRA_PUBKEYS}" ] && echo "${EXTRA_PUBKEYS}"; } > "${KEYFILE}"
+step "2. download + verify ${IMAGE_FILENAME}"
+curl -fsSL -o "${WORKDIR}/SHA512SUMS" "${IMAGE_BASE}/SHA512SUMS"
+curl -fsSL -o "${WORKDIR}/${IMAGE_FILENAME}" "${IMAGE_BASE}/${IMAGE_FILENAME}"
+# The checksum line for exactly this file must exist, otherwise `sha512sum -c`
+# would silently check nothing.
+grep -q " ${IMAGE_FILENAME}\$" "${WORKDIR}/SHA512SUMS" || die "${IMAGE_FILENAME} not listed in SHA512SUMS"
+(cd "${WORKDIR}" && grep " ${IMAGE_FILENAME}\$" SHA512SUMS | sha512sum -c -)
 
+step "3. upload as ${IMPORT_SRC}"
+delete_import
+"${API}" upload "${WORKDIR}/${IMAGE_FILENAME}" "${IMPORT_NAME}"
+
+step "4. create VM ${VM_ID} (${VM_NAME}, pool ci)"
 # cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention (2026-11-30).
-qm create "${VM_ID}" \
-    --cpuunits 50 \
-    --name "${VM_NAME}" \
-    --description "Persistent CI builder: all disk-image work happens here, never on the PVE host. Rebuild: ci/setup-builder-vm.sh + ci/provision-builder.sh" \
-    --cpu host \
-    --cores 8 \
-    --memory 4096 \
-    --balloon 1024 \
-    --net0 virtio,bridge=vmbr1 \
-    --ostype l26 \
-    --scsihw virtio-scsi-single \
-    --serial0 socket \
-    --vga serial0 \
-    --agent enabled=1 \
-    --onboot 1
-qm importdisk "${VM_ID}" "${BASE_IMAGE}" "${STORAGE}"
-qm set "${VM_ID}" --scsi0 "${STORAGE}:vm-${VM_ID}-disk-0,discard=on,iothread=1" --boot order=scsi0
-qm resize "${VM_ID}" scsi0 "${DISK_SIZE}"
-qm set "${VM_ID}" --ide2 "${STORAGE}:cloudinit"
-qm set "${VM_ID}" \
-    --ciuser root \
-    --ipconfig0 "ip=${VM_IP}/24,gw=${GATEWAY}" \
-    --nameserver "${NAMESERVER}" \
-    --sshkeys "${KEYFILE}"
-qm start "${VM_ID}"
+"${API}" create "${VM_ID}" \
+    cpuunits=50 \
+    name="${VM_NAME}" \
+    description="Persistent CI builder: all disk-image work happens here, never on the PVE host. Rebuild: ci/setup-builder-vm.sh + ci/provision-builder.sh" \
+    cpu=host \
+    cores=8 \
+    memory=4096 \
+    balloon=1024 \
+    net0=virtio,bridge=vmbr1 \
+    ostype=l26 \
+    scsihw=virtio-scsi-single \
+    serial0=socket \
+    vga=serial0 \
+    agent=enabled=1 \
+    onboot=1
+
+step "5. import disk, boot order, resize to ${DISK_SIZE}"
+"${API}" set "${VM_ID}" "scsi0=${STORAGE}:0,import-from=${IMPORT_SRC},discard=on,iothread=1"
+delete_import
+"${API}" set "${VM_ID}" boot=order=scsi0
+"${API}" resize "${VM_ID}" scsi0 "${DISK_SIZE}"
+
+step "6. cloud-init + start"
+SSHKEYS=$({ cat "${JENKINS_PUBKEY_FILE}"; [ -n "${EXTRA_PUBKEYS}" ] && printf '\n%s\n' "${EXTRA_PUBKEYS}"; true; } \
+    | grep -v '^[[:space:]]*$' | jq -rRs '@uri')
+[ -n "${SSHKEYS}" ] || die "no SSH public keys to inject"
+"${API}" set "${VM_ID}" "ide2=${STORAGE}:cloudinit,media=cdrom"
+"${API}" set "${VM_ID}" \
+    ciuser=root \
+    "ipconfig0=ip=${VM_IP}/24,gw=${GATEWAY}" \
+    "nameserver=${NAMESERVER}" \
+    "sshkeys=${SSHKEYS}"
+"${API}" start "${VM_ID}"
 
 echo ""
 echo "=== Builder VM ${VM_ID} (${VM_NAME}) started at ${VM_IP} ==="

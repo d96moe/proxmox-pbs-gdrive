@@ -256,11 +256,17 @@ Each machine has one role. Keep it that way:
 The builder is **persistent and always on** (`onboot=1`), so using it is just an `ssh`. It is also **disposable**: nothing on it is precious, and it can be destroyed and recreated at any time:
 
 ```bash
-# on the PVE host (qm only):
-FORCE=1 EXTRA_PUBKEYS="$(cat ~/.ssh/id_ed25519.pub)" bash ci/setup-builder-vm.sh
+# on the Jenkins controller (or any host with the PVE API token file), via pve-api only:
+PVE_API_URL=<pve api url> PVE_NODE=<node> PVE_TOKEN_FILE=<token file> PVE_CA=<ca file> \
+  VM_ID=9021 VM_IP=<free CI IP> GATEWAY=<CI gateway> \
+  EXTRA_PUBKEYS="$(cat ~/.ssh/id_ed25519.pub)" bash ci/setup-builder-vm.sh
 # from any machine with SSH access to it:
 ssh root@<builder> bash -s < ci/provision-builder.sh
 ```
+
+`setup-builder-vm.sh` needs no root on the PVE host: it downloads and verifies the Debian 13 cloud image, uploads it as an import volume on storage `ci`, creates the VM in pool `ci` and deletes the import volume again. `VM_IP` and `GATEWAY` are required (no defaults); `VM_ID` defaults to 9020, `FORCE=1` destroys and recreates an existing VM. The Jenkins public key comes from `JENKINS_PUBKEY_FILE` (default `/var/lib/jenkins/.ssh/id_ed25519.pub`). `PVE_API_BIN` overrides the `pve-api` path (default `tools/proxmox-ci/pve-api/pve-api`).
+
+The builder cannot rebuild itself while it runs jobs. To rebuild it, create a staging builder (`VM_ID=9021`, a free test IP), provision it with `ci/provision-builder.sh`, check it and destroy it again; or `FORCE=1`-recreate 9020 in a quiet window with no jobs running.
 
 `provision-builder.sh` is idempotent: re-run it to bring the tool set up to date.
 
