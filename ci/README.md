@@ -273,7 +273,8 @@ ssh root@<builder> bash -s < ci/provision-builder.sh
 1. It builds a staging builder (`VM_ID=9021`, `VM_NAME=ci-builder-staging`, global env var `CI_BUILDER_STAGING_IP`) and provisions it. It smoke-tests it with a real offline `ci/build-x86-image.sh`; nothing is published. A failure stops the job here, and the running builder is untouched.
 2. With `SWAP=true` (the default) it `FORCE`-recreates 9020 with the same IP and the same MAC, provisions it and checks the tool set. This runs under the lock `ci-builder` plus `ci-vm-x86`, `ci-vm-arm64` and `ci-vm-gui`. Every job that works on the builder holds one of these, so nothing runs during the swap of about 15 min.
 3. The `authorized_keys` of the old builder (besides Jenkins' key) are carried over.
-4. `post` always destroys the staging VM, and only after checking its name.
+4. After a swap the image cache `/srv/ci-build/cache` is empty. The job starts `proxmox-ci-template-refresh-arm64-pios` (without waiting), which downloads the Pi OS image again; the arm64 dependency check and the golden image need it.
+5. `post` always destroys the staging VM, and only after checking its name.
 
 `SWAP=false` only tests the rebuild. `setup-builder-vm.sh` refuses to `FORCE`-destroy a VM whose name does not start with `ci-builder`, or a template. **Builder lost:** run the job, since the swap creates 9020 when it does not exist.
 
@@ -412,7 +413,7 @@ Not covered by QEMU: the Pi's own boot chain on real hardware (firmware, EEPROM,
 
 | What | Where it lives | How CI gets it |
 |---|---|---|
-| rclone OAuth token (`rclone.conf`, remote `gdrive`) | Jenkins credential `ci-rclone-conf` (secret file), for a separate CI Google account | `ci/push-ci-secrets.sh` pipes it over SSH stdin to the CI VM during the `Copy credentials` stage (the golden image job pipes only the rclone.conf to the builder) |
+| rclone OAuth token (`rclone.conf`, remote `gdrive`) | Jenkins credential `ci-rclone-conf` (secret file), for a separate CI Google account. The remote has `use_trash = false`: CI deletes a lot (restic prune, cleanup), and Drive's trash counts against the 15 GiB quota for 30 days | `ci/push-ci-secrets.sh` pipes it over SSH stdin to the CI VM during the `Copy credentials` stage (the golden image job pipes only the rclone.conf to the builder) |
 | restic repository password | Jenkins credential `ci-restic-password` (secret text), CI-only | Same script, over SSH stdin |
 | config tarball encryption password | Jenkins credential `ci-config-encrypt-password` (secret text), CI-only | Same script, over SSH stdin |
 | PBS user password | `ci/config_ci.env` (placeholder value only) | Read from config file on the CI VM |

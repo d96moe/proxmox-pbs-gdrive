@@ -142,6 +142,15 @@ pipeline {
                 '''
             }
         }
+
+        stage('Refill image cache') {
+            when { expression { params.SWAP } }
+            steps {
+                // A fresh builder has an empty /srv/ci-build/cache; arm64-deps and the
+                // golden image need the Pi OS image that the Pi OS template build downloads.
+                build job: 'proxmox-ci-template-refresh-arm64-pios', wait: false
+            }
+        }
     }
 
     post {

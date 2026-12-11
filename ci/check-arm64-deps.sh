@@ -36,7 +36,9 @@ case "${PVE_ARM64_SOURCE}" in
 esac
 PVE_REMOVE_RE='^Remv (proxmox-ve|pve-manager|qemu-server|pve-container|pve-cluster) '
 
-IMG="$(ls -t "${CACHE}"/*-raspios-*-arm64-lite.img 2>/dev/null | awk 'NR==1')"
+# `|| true`: with pipefail an empty cache makes ls fail and set -e would exit (2) before
+# the error below is printed.
+IMG="$(ls -t "${CACHE}"/*-raspios-*-arm64-lite.img 2>/dev/null | awk 'NR==1' || true)"
 [ -n "${IMG}" ] || { echo "ERROR: no Pi OS image in ${CACHE} — run the Pi OS template build first"; exit 1; }
 
 WORK="$(mktemp -d /srv/ci-build/l2.XXXXXX)"
