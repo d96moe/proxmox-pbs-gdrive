@@ -16,6 +16,8 @@
 #   - /opt/pve-agent/*.py  PVE agent source (venv excluded — recreatable)
 #   - /etc/systemd/system/pve-agent.service  Systemd unit
 #   - golden-image-sync.sh + .service/.timer  (CI golden image -> own Drive)
+#   - backup-scope-guard.sh + .service/.timer (backup jobs: no CI guests, none missing)
+#     (its notification targets/matchers/templates live in /etc/pve, already included)
 #   - EXTRA_CONFIG_PATHS from config.env: host-specific additions (for example
 #     a reverse proxy, firewall rules, a sysctl drop-in) — restore-3-pve.sh
 #     reinstalls EXTRA_PACKAGES, puts these paths back and starts EXTRA_SERVICES
@@ -85,6 +87,9 @@ tar -czf "${TARBALL}" \
     /usr/local/bin/golden-image-sync.sh \
     /etc/systemd/system/golden-image-sync.service \
     /etc/systemd/system/golden-image-sync.timer \
+    /usr/local/bin/backup-scope-guard.sh \
+    /etc/systemd/system/backup-scope-guard.service \
+    /etc/systemd/system/backup-scope-guard.timer \
     /boot/firmware/config.txt \
     "${EXTRA_PATHS[@]}" \
     2>/dev/null || true

@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily backup scope check, before the nightly backup
+
+[Timer]
+OnCalendar=*-*-* 01:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

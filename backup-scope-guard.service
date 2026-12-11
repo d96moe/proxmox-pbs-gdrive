@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the backup jobs select no CI/template guests and miss no other guest
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/backup-scope-guard.sh
+StandardOutput=journal
+StandardError=journal

@@ -153,6 +153,16 @@ fi
 systemctl daemon-reload
 systemctl enable --now golden-image-sync.timer
 
+echo "=== Step 7b2: Install backup scope guard ==="
+# Daily check (01:30) that the vzdump jobs select no template / ci-pool guest and
+# miss no other guest. Reports through the PVE notification system; targets and
+# matchers come back with the restored /etc/pve.
+install -m 750 "${SCRIPT_DIR}/backup-scope-guard.sh" /usr/local/bin/backup-scope-guard.sh
+install -m 644 "${SCRIPT_DIR}/backup-scope-guard.service" /etc/systemd/system/backup-scope-guard.service
+install -m 644 "${SCRIPT_DIR}/backup-scope-guard.timer" /etc/systemd/system/backup-scope-guard.timer
+systemctl daemon-reload
+systemctl enable --now backup-scope-guard.timer
+
 echo "=== Step 7c: Re-create the CI storage 'ci' (hard-capped thin LV) if configured ==="
 # The restored /etc/pve/storage.cfg and /etc/fstab may reference a dir storage 'ci' on a
 # dedicated thin LV (pve/ci-store, mounted at /mnt/ci-store with nofail). Its CONTENT is

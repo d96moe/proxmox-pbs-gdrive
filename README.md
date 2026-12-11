@@ -180,6 +180,9 @@ proxmox-pbs-gdrive/
 ├── golden-image-sync.sh      # Copies the newest verified golden image from the CI Google account to your Drive
 ├── golden-image-sync.service # systemd unit for it (installed by restore-3-pve.sh)
 ├── golden-image-sync.timer   # Daily 08:00 timer
+├── backup-scope-guard.sh     # Checks the vzdump jobs: no template/CI-pool guest selected, no other guest missing
+├── backup-scope-guard.service # systemd unit for it (installed by restore-3-pve.sh)
+├── backup-scope-guard.timer  # Daily 01:30 timer (before the nightly backup)
 ├── config.env.example        # Template — copy to config.env and fill in your values
 ├── migrate-arm64-pxvirt-to-official.sh  # arm64: move a pxvirt PVE host to official Proxmox arm64 (dry run by default)
 ├── lib/
@@ -503,9 +506,21 @@ The nightly config tarball contains:
 - `/etc/pve-agent/` — PVE agent config (tokens, PBS connection — required if proxmox-backup-gui is deployed)
 - `/opt/pve-agent/*.py` — PVE agent source files (venv excluded, recreatable)
 - `golden-image-sync.sh` and its systemd service and timer
+- `backup-scope-guard.sh` and its systemd service and timer
 - every path in `EXTRA_CONFIG_PATHS` (see [Host Extras](#host-extras-optional))
 
 Restoring this tarball on new hardware gives you back rclone auth, the restic password, and the full PVE config — no manual rclone/restic reconfiguration needed.
+
+### Backup scope guard
+
+`backup-scope-guard.timer` runs `backup-scope-guard.sh` on the PVE host every day at 01:30, before a typical nightly backup. It reads every enabled vzdump job (`vmid` list, `pool`, or `all` + `exclude`) and compares it with the guests on the host:
+
+- **error** (exit 1): a job selects a **template** or a member of an excluded pool (`EXCLUDE_POOLS`, default `ci`). CI guests are rebuilt from scripts. Backing up a busy build VM produces mostly new chunks every night and can fill the PBS datastore until the whole nightly job, production guests included, fails with "No space left on device".
+- **warning**: a guest that is not excluded is in **no** job. This is usually a new VM nobody added to the backup selection. Guests that are deliberately not backed up go in `IGNORE_VMIDS`.
+
+Note: `qm destroy --purge` removes the VMID from every backup job. Nothing adds it back, and this guard is what notices.
+
+Problems are sent through the **PVE notification system** (template `backup-scope-guard`, field `type=backup-scope-guard`), so whatever targets you configured under Datacenter → Notifications deliver them. Add a matcher on `type=backup-scope-guard` (or on severity) for your target. The same notification system reports a failed vzdump job when the job's notification mode is `notification-system`. `NOTIFY=0` only prints. Logs go to `journalctl -u backup-scope-guard`. It is unit-tested by `ci/spec/backup_scope_guard_spec.sh` with stubbed `pvesh`/`perl`.
 
 ### Raspberry Pi 5: start from the golden image (optional, faster)
 
