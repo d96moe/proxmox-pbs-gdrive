@@ -1,0 +1,167 @@
+// =============================================================================
+// Jenkinsfile.builder-rebuild: monthly fresh CI builder VM (9020)
+//
+// The builder is where every disk image is built (see ci/README.md "Where
+// things run"). It is not backed up: it is rebuilt from ci/setup-builder-vm.sh
+// (PVE API token only) + ci/provision-builder.sh. This job proves that, and keeps
+// the builder fresh, by really replacing it:
+//
+//   1. Staging: build a second builder (STAGING_ID, on CI_BUILDER_STAGING_IP),
+//      provision it and smoke-test it with a real offline image build
+//      (ci/build-x86-image.sh, nothing is published). On any failure the job stops
+//      here, and the running builder is untouched.
+//   2. Swap (SWAP=true): under the locks of every job that uses the builder,
+//      FORCE-recreate 9020 with the same IP and MAC, provision it, quick check.
+//      The authorized_keys of the old builder are carried over.
+//   3. post: the staging VM is always destroyed.
+//
+// Site values come from Jenkins global environment variables, never from this
+// public file: PVE_API_URL, PVE_NODE, CI_BUILDER_HOST, CI_BUILDER_STAGING_IP,
+// CI_GATEWAY, CI_X86_TEMPLATE_IP. The API token is the credential 'pve-ci-token'.
+//
+// Recovery when the builder is lost: run this job (the swap creates 9020 if it
+// does not exist).
+// =============================================================================
+
+pipeline {
+    agent { label 'built-in' }   // the token credential lives on the trusted controller
+
+    options {
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 120, unit: 'MINUTES')
+    }
+
+    triggers {
+        cron('H 1 1 * *')   // 1st of the month, 01:xx UTC: before the Sunday template refreshes
+    }
+
+    parameters {
+        booleanParam(name: 'SWAP', defaultValue: true,
+            description: 'Replace the running builder 9020 after the staging builder passed (false = only test the rebuild)')
+    }
+
+    environment {
+        PVE_CA      = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        SSH_OPTS    = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519"
+        BUILDER_ID  = "9020"
+        STAGING_ID  = "9021"
+    }
+
+    stages {
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_BUILDER_STAGING_IP CI_GATEWAY CI_X86_TEMPLATE_IP; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                    [ "$CI_BUILDER_STAGING_IP" != "$CI_BUILDER_HOST" ] || { echo "ERROR: staging IP equals the builder IP"; exit 1; }
+                '''
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+                // Keys of the running builder (besides Jenkins' own) go to the new one, so
+                // a workstation that could log in before still can. Public keys only.
+                sh '''
+                    set -eu
+                    JK=$(awk '{print $2}' /var/lib/jenkins/.ssh/id_ed25519.pub)
+                    if ssh $SSH_OPTS root@$CI_BUILDER_HOST cat /root/.ssh/authorized_keys > builder-keys.all 2>/dev/null; then
+                        grep -E '^(ssh-|ecdsa-)' builder-keys.all | grep -vF "$JK" > extra-pubkeys || true
+                        echo "carrying over $(wc -l < extra-pubkeys) extra key(s): $(awk '{print $NF}' extra-pubkeys | tr '\\n' ' ')"
+                    else
+                        echo "WARNING: running builder not reachable, no extra keys carried over"
+                        : > extra-pubkeys
+                    fi
+                    rm -f builder-keys.all
+                '''
+            }
+        }
+
+        stage('Staging builder') {
+            steps {
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        set -eu
+                        EXTRA_PUBKEYS="$(cat extra-pubkeys)" FORCE=1 VM_ID=$STAGING_ID VM_NAME=ci-builder-staging \
+                            VM_IP=$CI_BUILDER_STAGING_IP GATEWAY=$CI_GATEWAY bash ci/setup-builder-vm.sh
+                    '''
+                }
+                sh '''
+                    set -eu
+                    for i in $(seq 1 60); do
+                        ssh $SSH_OPTS root@$CI_BUILDER_STAGING_IP true 2>/dev/null && break
+                        [ "$i" = 60 ] && { echo "ERROR: staging builder not reachable over ssh"; exit 1; }
+                        sleep 5
+                    done
+                    ssh $SSH_OPTS root@$CI_BUILDER_STAGING_IP bash -s < ci/provision-builder.sh
+                '''
+            }
+        }
+
+        stage('Smoke test staging (real image build)') {
+            steps {
+                sh '''
+                    set -eu
+                    PUBKEY=$(cat /var/lib/jenkins/.ssh/id_ed25519.pub)
+                    ssh $SSH_OPTS root@$CI_BUILDER_STAGING_IP "JENKINS_PUBKEY='$PUBKEY' VM_IP=$CI_X86_TEMPLATE_IP GATEWAY=$CI_GATEWAY bash -s" < ci/build-x86-image.sh
+                    ssh $SSH_OPTS root@$CI_BUILDER_STAGING_IP 'f=/srv/ci-build/out/x86/restore-test-ci.qcow2; qemu-img check -q "$f" && ls -la "$f"'
+                    ssh $SSH_OPTS root@$CI_BUILDER_STAGING_IP '[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] && command -v virt-customize shellspec rclone jq'
+                '''
+            }
+        }
+
+        stage('Swap builder 9020') {
+            when { expression { params.SWAP } }
+            options {
+                // Every job that runs work on the builder holds one of these.
+                lock(resource: 'ci-builder', extra: [[resource: 'ci-vm-x86'], [resource: 'ci-vm-arm64'], [resource: 'ci-vm-gui']])
+            }
+            steps {
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        set -eu
+                        export PVE_API_BIN=$PWD/tools/proxmox-ci/pve-api/pve-api
+                        # Keep the MAC, so UniFi keeps seeing the same client.
+                        MAC=$("$PVE_API_BIN" config $BUILDER_ID 2>/dev/null \
+                            | jq -r '.net0 // ""' | grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' || true)
+                        echo "builder MAC: ${MAC:-<none, new one>}"
+                        EXTRA_PUBKEYS="$(cat extra-pubkeys)" FORCE=1 VM_ID=$BUILDER_ID VM_NAME=ci-builder MAC="$MAC" \
+                            VM_IP=$CI_BUILDER_HOST GATEWAY=$CI_GATEWAY bash ci/setup-builder-vm.sh
+                    '''
+                }
+                sh '''
+                    set -eu
+                    for i in $(seq 1 60); do
+                        ssh $SSH_OPTS root@$CI_BUILDER_HOST true 2>/dev/null && break
+                        [ "$i" = 60 ] && { echo "ERROR: new builder not reachable over ssh"; exit 1; }
+                        sleep 5
+                    done
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST bash -s < ci/provision-builder.sh
+                    ssh $SSH_OPTS root@$CI_BUILDER_HOST '[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] && command -v virt-customize shellspec rclone jq qemu-img && uname -r && df -h / | tail -1'
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                sh '''
+                    rm -f extra-pubkeys
+                    PVE_API_BIN=$PWD/tools/proxmox-ci/pve-api/pve-api
+                    [ -x "$PVE_API_BIN" ] || { echo "pve-api not checked out, nothing to clean"; exit 0; }
+                    # Only ever the staging builder: its name is checked before destroying.
+                    name=$("$PVE_API_BIN" config $STAGING_ID 2>/dev/null | jq -r '.name // ""' || true)
+                    if [ "$name" = ci-builder-staging ]; then
+                        "$PVE_API_BIN" stop $STAGING_ID >/dev/null 2>&1 || true
+                        "$PVE_API_BIN" wait-stopped $STAGING_ID 120 || true
+                        "$PVE_API_BIN" destroy $STAGING_ID && echo "staging builder $STAGING_ID destroyed"
+                    elif [ -n "$name" ]; then
+                        echo "WARNING: VM $STAGING_ID is '$name', not the staging builder; left alone"
+                    fi
+                '''
+            }
+        }
+    }
+}

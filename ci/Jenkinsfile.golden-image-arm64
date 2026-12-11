@@ -25,6 +25,8 @@ pipeline {
     agent { label 'built-in' }   // the PVE API token credential lives on the trusted controller
 
     options {
+        // The builder rebuild job (Jenkinsfile.builder-rebuild) replaces the builder under this lock.
+        lock('ci-builder')
         disableConcurrentBuilds()
         timestamps()
         // typical total ~1 h (build + DR-arm64 ~30-45 min + publish); generous cap for slow ZFS DKMS under qemu-user

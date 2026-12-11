@@ -268,7 +268,14 @@ ssh root@<builder> bash -s < ci/provision-builder.sh
 
 `setup-builder-vm.sh` needs no root on the PVE host: it downloads and verifies the Debian 13 cloud image, uploads it as an import volume on storage `ci`, creates the VM in pool `ci` and deletes the import volume again. `VM_IP` and `GATEWAY` are required (no defaults); `VM_ID` defaults to 9020, `FORCE=1` destroys and recreates an existing VM. The Jenkins public key comes from `JENKINS_PUBKEY_FILE` (default `/var/lib/jenkins/.ssh/id_ed25519.pub`). `PVE_API_BIN` overrides the `pve-api` path (default `tools/proxmox-ci/pve-api/pve-api`).
 
-The builder cannot rebuild itself while it runs jobs. To rebuild it, create a staging builder (`VM_ID=9021`, a free test IP), provision it with `ci/provision-builder.sh`, check it and destroy it again; or `FORCE=1`-recreate 9020 in a quiet window with no jobs running.
+**The builder is not backed up. It is replaced every month by `ci/Jenkinsfile.builder-rebuild`** (job `trusted/proxmox-ci-builder-rebuild`, 1st of the month, 01:xx UTC):
+
+1. It builds a staging builder (`VM_ID=9021`, `VM_NAME=ci-builder-staging`, global env var `CI_BUILDER_STAGING_IP`) and provisions it. It smoke-tests it with a real offline `ci/build-x86-image.sh`; nothing is published. A failure stops the job here, and the running builder is untouched.
+2. With `SWAP=true` (the default) it `FORCE`-recreates 9020 with the same IP and the same MAC, provisions it and checks the tool set. This runs under the lock `ci-builder` plus `ci-vm-x86`, `ci-vm-arm64` and `ci-vm-gui`. Every job that works on the builder holds one of these, so nothing runs during the swap of about 15 min.
+3. The `authorized_keys` of the old builder (besides Jenkins' key) are carried over.
+4. `post` always destroys the staging VM, and only after checking its name.
+
+`SWAP=false` only tests the rebuild. `setup-builder-vm.sh` refuses to `FORCE`-destroy a VM whose name does not start with `ci-builder`, or a template. **Builder lost:** run the job, since the swap creates 9020 when it does not exist.
 
 `provision-builder.sh` is idempotent: re-run it to bring the tool set up to date.
 

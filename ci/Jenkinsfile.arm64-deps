@@ -22,6 +22,8 @@ pipeline {
     agent any
 
     options {
+        // The builder rebuild job (Jenkinsfile.builder-rebuild) replaces the builder under this lock.
+        lock('ci-builder')
         disableConcurrentBuilds()
         timestamps()
         timeout(time: 30, unit: 'MINUTES')

@@ -28,6 +28,10 @@
 #                     relative to the repo root
 #   VM_IP, GATEWAY    required, no defaults (/24 is assumed)
 #   VM_ID             default 9020
+#   VM_NAME           default ci-builder (a staging builder uses ci-builder-staging).
+#                     FORCE only ever destroys a VM whose name starts with ci-builder.
+#   MAC               optional fixed MAC for net0 (the rebuild job keeps the old one,
+#                     so UniFi keeps seeing the same client)
 #   NAMESERVER        default 8.8.8.8
 #   JENKINS_PUBKEY_FILE  default /var/lib/jenkins/.ssh/id_ed25519.pub
 #   EXTRA_PUBKEYS     optional extra pubkeys (one per line), e.g. a workstation
@@ -38,13 +42,11 @@
 # Then provision from a machine that can SSH to it:
 #   ssh root@<VM_IP> bash -s < ci/provision-builder.sh
 #
-# Rebuilding the builder: the builder cannot rebuild itself while it runs jobs
-# (and FORCE=1 on VM 9020 kills whatever is running on it). The self-rebuild is
-# a manual procedure:
-#   1. create a staging builder: VM_ID=9021 with a free test IP,
-#   2. provision it (ssh root@<test-ip> bash -s < ci/provision-builder.sh)
-#      and check it, then destroy it again, or
-#   3. in a quiet window (no jobs running) FORCE-recreate 9020 and provision it.
+# Rebuilding the builder: the Jenkins job trusted/proxmox-ci-builder-rebuild
+# (ci/Jenkinsfile.builder-rebuild, monthly) does it. It builds, provisions and
+# smoke-tests a staging builder 9021 first, then FORCE-recreates 9020 under the
+# locks of every job that uses the builder. By hand (builder lost): run that
+# job, or FORCE=1 VM_ID=9020 VM_IP=... GATEWAY=... this script + provision.
 # =============================================================================
 
 set -euo pipefail
@@ -53,7 +55,8 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 API="${PVE_API_BIN:-${REPO_ROOT}/tools/proxmox-ci/pve-api/pve-api}"
 
 VM_ID="${VM_ID:-9020}"
-VM_NAME="ci-builder"
+VM_NAME="${VM_NAME:-ci-builder}"
+MAC="${MAC:-}"
 VM_IP="${VM_IP:-}"
 GATEWAY="${GATEWAY:-}"
 NAMESERVER="${NAMESERVER:-8.8.8.8}"   # same as the other CI VMs
@@ -69,6 +72,8 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo "== $*"; }
 
 [[ ${VM_ID} =~ ^[0-9]+$ ]] || die "VM_ID must be numeric"
+[[ ${VM_NAME} == ci-builder* ]] || die "VM_NAME must start with ci-builder"
+[ -z "${MAC}" ] || [[ ${MAC} =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || die "MAC is not a MAC address: ${MAC}"
 [ -n "${PVE_NODE:-}" ] || die "PVE_NODE is required"
 [ -n "${VM_IP}" ] || die "VM_IP is required (free IP for the builder)"
 [ -n "${GATEWAY}" ] || die "GATEWAY is required"
@@ -106,7 +111,12 @@ case ${rc} in
         echo "VM ${VM_ID} already exists — nothing to do (FORCE=1 to recreate)."
         exit 0
     fi
-    echo "FORCE=1: destroying existing VM ${VM_ID}"
+    # Never FORCE-destroy something that is not a builder (wrong VM_ID, template, ...).
+    cfg=$("${API}" config "${VM_ID}") || die "cannot read config of VM ${VM_ID}"
+    old_name=$(jq -r '.name // ""' <<<"${cfg}")
+    [[ ${old_name} == ci-builder* ]] || die "refusing FORCE: VM ${VM_ID} is '${old_name}', not a ci-builder*"
+    [ "$(jq -r '.template // 0' <<<"${cfg}")" = 0 ] || die "refusing FORCE: VM ${VM_ID} is a template"
+    echo "FORCE=1: destroying existing VM ${VM_ID} (${old_name})"
     "${API}" stop "${VM_ID}" 2>/dev/null || true
     "${API}" wait-stopped "${VM_ID}" 120
     "${API}" set "${VM_ID}" protection=0 >/dev/null 2>&1 || true
@@ -138,7 +148,8 @@ step "4. create VM ${VM_ID} (${VM_NAME}, pool ci)"
     cores=8 \
     memory=4096 \
     balloon=1024 \
-    net0=virtio,bridge=vmbr1 \
+    net0="virtio${MAC:+=${MAC}},bridge=vmbr1" \
+    tags="ci;builder" \
     ostype=l26 \
     scsihw=virtio-scsi-single \
     serial0=socket \
