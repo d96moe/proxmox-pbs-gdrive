@@ -149,13 +149,16 @@ step "4. create VM ${VM_ID} (${VM_NAME}, pool ci)"
     memory=4096 \
     balloon=1024 \
     net0="virtio${MAC:+=${MAC}},bridge=vmbr1" \
-    tags="ci;builder" \
     ostype=l26 \
     scsihw=virtio-scsi-single \
     serial0=socket \
     vga=serial0 \
     agent=enabled=1 \
     onboot=1
+
+# Tags only after create: on create PVE checks them against /vms/<id>, before the
+# VM is a pool member, so the pool-scoped token gets 403 VM.Config.Options.
+"${API}" set "${VM_ID}" "tags=ci;builder"
 
 step "5. import disk, boot order, resize to ${DISK_SIZE}"
 "${API}" set "${VM_ID}" "scsi0=${STORAGE}:0,import-from=${IMPORT_SRC},discard=on,iothread=1"
