@@ -183,6 +183,7 @@ proxmox-pbs-gdrive/
 ├── backup-scope-guard.sh     # Checks the vzdump jobs: no template/CI-pool guest selected, no other guest missing
 ├── backup-scope-guard.service # systemd unit for it (installed by restore-3-pve.sh)
 ├── backup-scope-guard.timer  # Daily 01:30 timer (before the nightly backup)
+├── pve-update.sh             # Guarded host update: preflight, simulated upgrade report, upgrade, post-reboot checks
 ├── config.env.example        # Template — copy to config.env and fill in your values
 ├── migrate-arm64-pxvirt-to-official.sh  # arm64: move a pxvirt PVE host to official Proxmox arm64 (dry run by default)
 ├── lib/
@@ -595,6 +596,28 @@ CLI alternative:
 ```bash
 pct restore <vmid> pbs-local:backup/ct/<vmid>/<timestamp> --storage local
 ```
+
+---
+
+## Updating the host
+
+`pve-update.sh` wraps `apt-get full-upgrade` on the PVE host with checks before and after. Copy it to `/usr/local/bin/` and run it as root:
+
+```bash
+pve-update.sh check                       # preflight only
+pve-update.sh dry-run                     # preflight + simulated upgrade report (changes nothing)
+pve-update.sh apply --dr-verified         # asks before upgrading; add --reboot to reboot when needed
+pve-update.sh post                        # after the reboot
+```
+
+- **Preflight:** no backup running, last vzdump OK within 30 h, a completed restic offsite backup within 30 h, no enabled apt source for another Debian release (for example a `bookworm` entry on `trixie`), enough space on `/` and `/boot/efi`.
+- **Simulation:** counts upgrades, new packages and removals, refuses removal of core packages (`proxmox-ve`, `pve-manager`, `proxmox-backup-server`, ...), lists core and reboot-relevant changes and says whether a reboot is needed. It uses the package lists that PVE's daily job already refreshes and never runs `apt update` itself.
+- **apply:** needs `--dr-verified`: confirm by hand that the latest CI DR run for this architecture is green. The CI tests prove that the newest packages install and that backups restore onto them, but they never upgrade a long-running host in place and never touch real hardware. The script saves `pveversion -v`, `dpkg -l` and the guest list under `/var/log/pve-update/<timestamp>/` before upgrading.
+- **post:** checks that the newest kernel is running, the PVE/PBS services are active, there are no failed units, every `onboot` guest runs and all storages are active.
+- **Kernel fallback:** the old kernel stays installed. If the new one does not boot, choose it under *Advanced options* in the GRUB menu (needs console access) and pin it with `proxmox-boot-tool kernel pin <version>`. `kernel pin --next-boot` is not a hang-safe fallback on GRUB hosts.
+- **Raspberry Pi:** kernel, firmware and ZFS changes cannot be rolled back remotely. `apply` refuses them unless `--allow-pi-kernel` is given; hold those packages with `apt-mark hold` while the host is only reachable remotely.
+
+Unit tests: `ci/spec/pve_update_spec.sh`.
 
 ---
 
