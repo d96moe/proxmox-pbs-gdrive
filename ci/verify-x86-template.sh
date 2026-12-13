@@ -52,7 +52,21 @@ fail() { echo "VERIFY FAIL: $*" >&2; exit 1; }
 ci_rc=0
 timeout 600 cloud-init status --wait >/dev/null 2>&1 || ci_rc=$?
 [ "$ci_rc" -ne 124 ] || fail "cloud-init did not finish within 600 s: $(systemctl list-jobs --no-legend | head -5 | tr '\n' ';')"
-systemctl is-active --quiet pve-cluster || fail "pve-cluster is not active (hostname vs /etc/hosts?)"
+# cloud-init is disabled in this image, so the wait above returns at once and ssh
+# can answer ~10 s after power-on, before pve-cluster has started (#45). Wait for
+# it, bounded; on failure print what is needed to tell a slow start from a real
+# hostname / /etc/hosts problem.
+for _ in $(seq 1 24); do
+    systemctl is-active --quiet pve-cluster && break
+    systemctl is-failed --quiet pve-cluster && break
+    sleep 5
+done
+if ! systemctl is-active --quiet pve-cluster; then
+    echo "--- pve-cluster diagnostics: hostname=$(hostname) state=$(systemctl is-active pve-cluster) uptime=$(cut -d' ' -f1 /proc/uptime)s" >&2
+    grep -vE '^\s*(#|$)' /etc/hosts >&2 || true
+    journalctl -b -u pve-cluster --no-pager -n 20 >&2 || true
+    fail "pve-cluster is not active after 120 s (hostname vs /etc/hosts?)"
+fi
 
 pvesh get /version || fail "pvesh get /version failed (Proxmox VE not working)"
 ip -br addr show vmbr0 | grep -qF "${ip_expected}/" || fail "vmbr0 does not carry ${ip_expected}"

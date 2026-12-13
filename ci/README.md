@@ -278,7 +278,9 @@ ssh root@<builder> bash -s < ci/provision-builder.sh
 
 `SWAP=false` only tests the rebuild. `setup-builder-vm.sh` refuses to `FORCE`-destroy a VM whose name does not start with `ci-builder`, or a template. **Builder lost:** run the job, since the swap creates 9020 when it does not exist.
 
-`provision-builder.sh` is idempotent: re-run it to bring the tool set up to date.
+`provision-builder.sh` is idempotent: re-run it to bring the tool set up to date. Other repos' jobs depend on it too: `sshpass` is there for pve-fail2ban-notify's live trigger, which uses the builder as the attacker host (its #13 failed after a swap to a builder without it). The rebuild's tool check includes `sshpass`.
+
+The x86 template verify (`ci/verify-x86-template.sh`) waits up to 120 s for `pve-cluster`: cloud-init is disabled in the image, so ssh answers about 10 s after power-on, before `pve-cluster` has started. If the service stays down it prints the hostname, `/etc/hosts` and the `pve-cluster` journal before failing.
 
 All template images are built on the builder (9001 `ci/build-x86-image.sh`, 9002 `ci/build-arm64-image.sh`, 9003 and the golden test copy 9004 `ci/build-pios-disk.sh`) and published through the PVE API with a least-privilege token (the private CI tooling repo's `pve-api` + `publish-template.sh`, run on the Jenkins controller, no ssh to the PVE host). The arm64 templates are created as clones of aarch64 shell VMs (9040 for 9002, 9041 for 9003/9004) because the token cannot set `arch`.
 

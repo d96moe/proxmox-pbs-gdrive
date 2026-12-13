@@ -25,7 +25,8 @@ apt-get install -y -qq \
     qemu-user-static binfmt-support debootstrap \
     libguestfs-tools \
     python3 python3-venv git rsync jq shellcheck \
-    rclone
+    rclone \
+    sshpass   # attacker side of pve-fail2ban-notify's live trigger (wrong ssh passwords)
 systemctl enable --now qemu-guest-agent
 
 # ShellSpec (same install method as the CI VMs)
