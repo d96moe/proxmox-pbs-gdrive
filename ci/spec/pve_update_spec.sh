@@ -91,6 +91,22 @@ Describe 'sim_pi_risky'
     End
 End
 
+Describe 'running_ids'
+    It 'reads running VMs (column 3) and CTs (column 2) from qm/pct list output'
+        f=$(fixture '      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID
+       100 Windows11            running    16384            128.00 1234
+      9031 ci-untrusted         running    2048              20.00 2345
+      9001 restore-test-ci      stopped    4096              32.00 0
+VMID       Status     Lock         Name
+105        running                 openwebui
+104        stopped                 pve-scripts-local')
+        When call running_ids "$f"
+        The output should equal '100
+9031
+105'
+    End
+End
+
 Describe 'foreign_suites'
     setup_apt() {
         APT_DIR="$(mktemp -d)"; mkdir -p "$APT_DIR/sources.list.d"

@@ -85,6 +85,12 @@ sim_pi_risky() {
         | grep -E '^(linux-image-|raspi-firmware|raspberrypi-|rpi-eeprom|zfs-dkms|zfsutils-linux)' || true
 }
 
+# running_ids <file with 'qm list' + 'pct list' output>: IDs that were running.
+# qm list has the status in column 3, pct list in column 2.
+running_ids() {
+    awk 'NR > 0 && ($3 == "running" || $2 == "running") && $1 ~ /^[0-9]+$/ {print $1}' "$1"
+}
+
 # foreign_suites: enabled apt entries that name ANOTHER Debian release
 # (e.g. a bookworm repo on a trixie host). Third-party suites such as "stable"
 # or "main" are not Debian codenames and are left alone. Prints "file: suite".
@@ -312,6 +318,21 @@ post() {
         pct config "${id}" 2>/dev/null | grep -q '^onboot: 1' || continue
         pct status "${id}" | grep -q running && ok "CT ${id} running" || fail "CT ${id} (onboot) is not running"
     done
+
+    # Guests that ran before the update but not now: usually a guest without
+    # onboot that was started by hand or by a job. Warn only: short-lived CI
+    # guests may be gone on purpose.
+    local state st
+    state=$(ls -td "${STATE_ROOT}"/*/ 2>/dev/null | head -1 || true)
+    if [ -n "${state}" ] && [ -f "${state}guests-before.txt" ]; then
+        for id in $(running_ids "${state}guests-before.txt"); do
+            st=$(qm status "${id}" 2>/dev/null || pct status "${id}" 2>/dev/null || echo "status: gone")
+            case "${st}" in
+                *running*) ;;
+                *) warn "guest ${id} was running before the update, now '${st#status: }' (no onboot?)" ;;
+            esac
+        done
+    fi
 
     local bad
     bad=$(pvesm status 2>/dev/null | awk 'NR>1 && $3 != "active" {print $1"("$3")"}' | tr '\n' ' ')
