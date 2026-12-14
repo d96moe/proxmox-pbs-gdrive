@@ -107,6 +107,21 @@ VMID       Status     Lock         Name
     End
 End
 
+Describe 'stdin_has'
+    # Regression 2026-12-14: `journalctl | grep -q` failed under pipefail
+    # (SIGPIPE in the producer) although the line was there.
+    big_match() { set -o pipefail; { echo 'restic VM backup complete'; seq 1 300000; } | stdin_has 'backup complete'; }
+    big_miss()  { set -o pipefail; seq 1 300000 | stdin_has 'backup complete'; }
+    It 'finds an early match in a large stream under pipefail'
+        When call big_match
+        The status should be success
+    End
+    It 'fails when the pattern is absent'
+        When call big_miss
+        The status should be failure
+    End
+End
+
 Describe 'foreign_suites'
     setup_apt() {
         APT_DIR="$(mktemp -d)"; mkdir -p "$APT_DIR/sources.list.d"

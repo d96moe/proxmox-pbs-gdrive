@@ -127,6 +127,12 @@ foreign_suites() {
     done
 }
 
+# True if stdin contains PATTERN. Reads ALL input: `producer | grep -q` makes
+# grep exit at the first match, the producer then dies of SIGPIPE (141) and,
+# under pipefail, the whole pipeline counts as failed - depending only on how
+# much the producer still had to write (2026-12-14 false restic FAIL).
+stdin_has() { grep -E -- "$1" >/dev/null; }
+
 # ---------------------------------------------------------------------------
 # Host checks
 # ---------------------------------------------------------------------------
@@ -163,7 +169,7 @@ preflight() {
 
     if systemctl cat restic-backup.service >/dev/null 2>&1; then
         if journalctl -u restic-backup.service --since "-${MAX_BACKUP_AGE_H}h" --no-pager 2>/dev/null \
-            | grep -q 'restic VM backup complete'; then
+            | stdin_has 'restic VM backup complete'; then
             ok "restic offsite backup completed within ${MAX_BACKUP_AGE_H} h"
         else
             fail "no completed restic offsite backup within ${MAX_BACKUP_AGE_H} h"
@@ -311,12 +317,12 @@ post() {
 
     local id
     for id in $(qm list 2>/dev/null | awk 'NR>1 {print $1}'); do
-        qm config "${id}" 2>/dev/null | grep -q '^onboot: 1' || continue
-        qm status "${id}" | grep -q running && ok "VM ${id} running" || fail "VM ${id} (onboot) is not running"
+        qm config "${id}" 2>/dev/null | stdin_has '^onboot: 1' || continue
+        qm status "${id}" | stdin_has running && ok "VM ${id} running" || fail "VM ${id} (onboot) is not running"
     done
     for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
-        pct config "${id}" 2>/dev/null | grep -q '^onboot: 1' || continue
-        pct status "${id}" | grep -q running && ok "CT ${id} running" || fail "CT ${id} (onboot) is not running"
+        pct config "${id}" 2>/dev/null | stdin_has '^onboot: 1' || continue
+        pct status "${id}" | stdin_has running && ok "CT ${id} running" || fail "CT ${id} (onboot) is not running"
     done
 
     # Guests that ran before the update but not now: usually a guest without
