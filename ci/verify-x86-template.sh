@@ -86,7 +86,18 @@ ls /etc/apt/sources.list.d/*enterprise* >/dev/null 2>&1 && fail "enterprise apt 
 # Every consumer job starts with apt; a template without DNS breaks all of them
 # (proxmox-ci-backup #296 / proxmox-ci-dr #75).
 getent hosts deb.debian.org >/dev/null || fail "no DNS on the template (resolv.conf: $(readlink -f /etc/resolv.conf))"
-timeout 120 apt-get update -qq || fail "apt-get update failed on the template"
+# Right after boot PVE's own pve-daily-update (pveupdate) runs apt-get update and holds
+# /var/lib/apt/lists/lock; a plain apt-get update then fails at once (template-refresh #47,
+# 2026-12-20). Retry only on that lock error, up to ~5 min; any other error fails directly.
+apt_ok=
+for i in $(seq 1 20); do
+    if out=$(timeout 120 apt-get update -qq 2>&1); then apt_ok=1; break; fi
+    case "$out" in
+        *"Could not get lock"*) echo "apt lists locked by another apt run, waiting ($i/20)..."; sleep 15 ;;
+        *) printf '%s\n' "$out" >&2; break ;;
+    esac
+done
+[ -n "$apt_ok" ] || fail "apt-get update failed on the template"
 
 echo "Resetting cloud-init state so clones get a genuine first boot..."
 cloud-init clean --logs --seed

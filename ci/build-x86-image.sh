@@ -103,17 +103,17 @@ cd "${WORK_DIR}/tmp-build"
 # Codename resolved dynamically so the template follows whatever Debian calls
 # "stable", including future major bumps.
 echo "=== Step 1: Resolve current Debian stable + image filename ==="
-DEBIAN_CODENAME=$(curl -fsSL https://deb.debian.org/debian/dists/stable/Release | awk '/^Codename:/{print $2}')
+DEBIAN_CODENAME=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 https://deb.debian.org/debian/dists/stable/Release | awk '/^Codename:/{print $2}')
 [ -n "${DEBIAN_CODENAME}" ] || { echo "ERROR: could not resolve current Debian stable codename" >&2; exit 1; }
 IMAGE_BASE="${IMAGE_BASE:-https://cloud.debian.org/images/cloud/${DEBIAN_CODENAME}/latest}"
-IMAGE_FILENAME=$(curl -fsSL "${IMAGE_BASE}/" \
+IMAGE_FILENAME=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "${IMAGE_BASE}/" \
     | grep -oE 'debian-[0-9]+-genericcloud-amd64\.qcow2' | sort -u | head -1)
 [ -n "${IMAGE_FILENAME}" ] || { echo "ERROR: no genericcloud-amd64 image for ${DEBIAN_CODENAME}" >&2; exit 1; }
 echo "Debian ${DEBIAN_CODENAME}, image ${IMAGE_FILENAME}"
 
 echo "=== Step 2: Download + verify SHA512 ==="
-curl -fsSL -o SHA512SUMS "${IMAGE_BASE}/SHA512SUMS"
-curl -fsSL -o "${IMAGE_FILENAME}" "${IMAGE_BASE}/${IMAGE_FILENAME}"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o SHA512SUMS "${IMAGE_BASE}/SHA512SUMS"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "${IMAGE_FILENAME}" "${IMAGE_BASE}/${IMAGE_FILENAME}"
 grep " ${IMAGE_FILENAME}\$" SHA512SUMS | sha512sum -c -
 
 # ── Resize (expands the root partition so apt has room) ───────────────────────
@@ -185,7 +185,7 @@ systemctl mask systemd-networkd-wait-online.service
 # Proxmox has no repo for a brand-new Debian codename yet, this fails loudly.
 . /etc/os-release
 echo "Guest OS codename: ${VERSION_CODENAME}"
-curl -fsSL "https://enterprise.proxmox.com/debian/proxmox-release-${VERSION_CODENAME}.gpg" \
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://enterprise.proxmox.com/debian/proxmox-release-${VERSION_CODENAME}.gpg" \
     -o "/etc/apt/trusted.gpg.d/proxmox-release-${VERSION_CODENAME}.gpg"
 echo "deb [arch=amd64] http://download.proxmox.com/debian/pve ${VERSION_CODENAME} pve-no-subscription" \
     > /etc/apt/sources.list.d/pve-install-repo.list

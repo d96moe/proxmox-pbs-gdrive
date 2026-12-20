@@ -69,18 +69,18 @@ cd "${WORK_DIR}/tmp-build"
 # Codename resolved dynamically so the template follows whatever Debian calls
 # "stable", including future major bumps (matches the Pi 5's real base OS).
 echo "=== Step 1: Resolve current Debian stable + image filename ==="
-DEBIAN_CODENAME=$(curl -fsSL https://deb.debian.org/debian/dists/stable/Release | awk '/^Codename:/{print $2}')
+DEBIAN_CODENAME=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 https://deb.debian.org/debian/dists/stable/Release | awk '/^Codename:/{print $2}')
 [ -n "${DEBIAN_CODENAME}" ] || { echo "ERROR: could not resolve current Debian stable codename" >&2; exit 1; }
 IMAGE_BASE="${IMAGE_BASE:-https://cloud.debian.org/images/cloud/${DEBIAN_CODENAME}/daily/latest}"
-IMAGE_FILENAME=$(curl -fsSL "${IMAGE_BASE}/" \
+IMAGE_FILENAME=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "${IMAGE_BASE}/" \
     | grep -oE 'debian-[0-9]+-genericcloud-arm64-daily\.qcow2' | sort -u | head -1)
 [ -n "${IMAGE_FILENAME}" ] || { echo "ERROR: no genericcloud-arm64-daily image for ${DEBIAN_CODENAME}" >&2; exit 1; }
 echo "Debian ${DEBIAN_CODENAME}, image ${IMAGE_FILENAME}"
 
 # ── Download + verify ─────────────────────────────────────────────────────────
 echo "=== Step 2: Download + verify SHA512 ==="
-curl -fsSL -o SHA512SUMS "${IMAGE_BASE}/SHA512SUMS"
-curl -fsSL -o "${IMAGE_FILENAME}" "${IMAGE_BASE}/${IMAGE_FILENAME}"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o SHA512SUMS "${IMAGE_BASE}/SHA512SUMS"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "${IMAGE_FILENAME}" "${IMAGE_BASE}/${IMAGE_FILENAME}"
 # The checksum line for exactly this file must exist, otherwise `sha512sum -c`
 # would verify nothing and still succeed.
 grep -q " ${IMAGE_FILENAME}\$" SHA512SUMS || { echo "ERROR: ${IMAGE_FILENAME} not listed in SHA512SUMS" >&2; exit 1; }
