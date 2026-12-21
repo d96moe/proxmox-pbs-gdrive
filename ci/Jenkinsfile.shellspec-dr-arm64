@@ -223,12 +223,19 @@ ENDSSH
                     // restore-1-install.sh leaves a marker when it had to use the
                     // self-hosted PBS fallback (pipbs can't co-install with pxvirt's PVE).
                     // rc 3 = fallback in use (UNSTABLE), rc 1 = in use >30 days (FAIL).
+                    // Accepted (green, log line only) until 2027-05-31: the real fix is
+                    // the pxvirt -> official PVE arm64 migration, planned on site in spring 2027
+                    // (user decision 2026-12-21). After that date the 30-day rule applies again.
                     def rc = sh(returnStatus: true, script: '''
                         FB=$(ssh $SSH_OPTS root@$VM_IP 'cat /root/.pbs-arm64-fallback 2>/dev/null' || true)
                         [ -z "$FB" ] && { echo "PBS installed from pipbs (no fallback)"; exit 0; }
                         SINCE=$(echo "$FB" | sed -n 's/^since=//p')
                         AGE=$(( ( $(date +%s) - $(date -d "$SINCE" +%s) ) / 86400 ))
                         echo "PBS ARM64 FALLBACK in use: $(echo "$FB" | tr '\\n' ' ')(${AGE} days)"
+                        if [ "$(date +%Y%m%d)" -le 20270531 ]; then
+                            echo "Fallback accepted until 2027-05-31 (pxvirt -> official migration planned spring 2027)"
+                            exit 0
+                        fi
                         [ "$AGE" -gt 30 ] && { echo "Fallback active >30 days — check pxvirt/pipbs, bump or drop the fallback"; exit 1; }
                         exit 3
                     ''')

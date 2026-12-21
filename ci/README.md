@@ -89,6 +89,7 @@ The "Install tools" stage then reads `/root/.pbs-arm64-fallback` on the CI VM:
 - **No marker:** green.
 - **Marker present:** **UNSTABLE**.
 - **Marker present for more than 30 days** (since `PBS_ARM64_FALLBACK_SINCE`): **FAILURE**. Then check pxvirt and pipbs, and either bump the fallback or drop it.
+- **Exception until 2027-05-31:** the fallback is accepted and the build stays **green** (a log line only). On 2026-12-21 pxvirt was still at `proxmox-ve` 9.0.0 and no pipbs version up to 4.2.15-1 co-installs with it. The real fix is the planned pxvirt → official PVE arm64 migration (spring 2027). After that date the rules above apply again.
 
 | Node | Role | Access method |
 |---|---|---|

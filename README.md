@@ -142,7 +142,7 @@ backup-pve-config.sh (nightly at 04:00)
 > 1. the newest older pipbs version still in its index (pipbs usually keeps only the latest);
 > 2. **self-hosted fallback debs**: a known-good PBS version kept as a [GitHub release](https://github.com/d96moe/proxmox-pbs-gdrive/releases/tag/pbs-arm64-4.2.1-1) of this repo, with sha256 checksums pinned in the script (`PBS_ARM64_FALLBACK_*`). The fallback is installed and then held with `apt-mark hold`.
 >
-> Every install tries the latest pipbs first, so it switches back automatically once pxvirt catches up. A *real* restore never fails because the fallback is old. In CI, an arm64 build that used the fallback is marked **UNSTABLE**, and it **fails** once the fallback has been in use for more than 30 days (`PBS_ARM64_FALLBACK_SINCE`). That way it can't be forgotten.
+> Every install tries the latest pipbs first, so it switches back automatically once pxvirt catches up. A *real* restore never fails because the fallback is old. In CI, an arm64 build that used the fallback is marked **UNSTABLE**, and it **fails** once the fallback has been in use for more than 30 days (`PBS_ARM64_FALLBACK_SINCE`). That way it can't be forgotten. Exception: until 2027-05-31 the fallback is accepted and CI stays green, because the planned move to official PVE arm64 in spring 2027 replaces pxvirt and pipbs entirely.
 >
 > Why a self-hosted copy: pipbs deletes old versions, and the only other copy of a working version is the Pi's own apt cache. That copy disappears in exactly the disaster these scripts are for.
 >
